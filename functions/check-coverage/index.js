@@ -486,6 +486,9 @@ function isClosingAck(m) {
 const UNANSWERED_MAX_AGE_S = 30 * 60;
 const UNANSWERED_MARK_TTL_S = 6 * 3600;
 const UNANSWERED_RECHECK_MS = 2500;
+// Un rechazo definitivo se deja sin contestar a proposito. Con pedido creado o reclamo NO se salta: si el cliente
+// confirmo y no recibio su codigo, o reclama y no recibio respuesta, hay que contestarle.
+const UNANSWERED_SKIP_STAGES = ["no_interes", "no interes", "lead_perdido", "lead perdido", "cancel"];
 
 function lastUnansweredInbound(msgs) {
   if (!Array.isArray(msgs) || !msgs.length) return null;
@@ -504,7 +507,7 @@ function lastUnansweredInbound(msgs) {
 async function turnLeftUnanswered(payload, env, vars) {
   if (!env?.KV) return false; // sin KV no hay como limitar a un reintento por mensaje
   const stage = String(vars?.stage || "").toLowerCase();
-  if (FOLLOWUP_TERMINAL_MARKERS.some((marker) => stage.includes(marker))) return false;
+  if (UNANSWERED_SKIP_STAGES.some((marker) => stage.includes(marker))) return false;
   const { conversationId } = whatsappConversation(payload);
   if (!conversationId) return false;
   if ((await env.KV.get("red_sin_respuesta")) === "off") return false;

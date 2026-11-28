@@ -109,6 +109,26 @@ const call = async (input, e = env) => (await api.handleRequest(new Request("htt
   const post = calls.find((c) => c.method === "POST" && c.url.endsWith("/orders"));
   assert.ok(post.headers.Authorization.startsWith("Basic "), "clave por Basic Auth");
 
+  // Mismo pedido otra vez en la misma conversacion (reintento del agente): devuelve el existente, no crea otro.
+  const kvm = new Map();
+  const envKv = { ...env, KV: { get: async (k) => (kvm.has(k) ? kvm.get(k) : null), put: async (k, v) => { kvm.set(k, v); } } };
+  const posts = () => calls.filter((c) => c.method === "POST" && c.url.endsWith("/orders")).length;
+  const first = await call({ ...input, conversationId: "c-dup" }, envKv);
+  assert.ok(first.ok && !first.alreadyCreated && first.vars.stage === "orden_creada");
+  const n1 = posts();
+  const again = await call({ ...input, conversationId: "c-dup" }, envKv);
+  assert.deepStrictEqual([again.ok, again.alreadyCreated, again.order.name, again.vars.stage], [true, true, first.order.name, "orden_creada"]);
+  assert.strictEqual(posts(), n1, "no crea un segundo pedido");
+  // Otro contenido, otra conversacion o nuevoPedido=true: si crea.
+  assert.ok(!(await call({ ...input, conversationId: "c-dup", items: [{ handle: "rodillera-x-pro", quantity: 2 }] }, envKv)).alreadyCreated);
+  assert.ok(!(await call({ ...input, conversationId: "c-otra" }, envKv)).alreadyCreated);
+  await call({ ...input, conversationId: "c-dup" }, envKv); // deja el pedido original como ultimo
+  assert.ok(!(await call({ ...input, conversationId: "c-dup", nuevoPedido: true }, envKv)).alreadyCreated, "segundo pedido igual pedido a proposito");
+  assert.strictEqual(posts(), n1 + 4);
+  // Pasada la hora ya no se considera reintento.
+  kvm.set("pedido_conv:c-vieja", JSON.stringify({ signature: "27x3|46x1", order: { name: "#AUR1" }, at: Date.now() - 2 * 3600 * 1000 }));
+  assert.ok(!(await call({ ...input, conversationId: "c-vieja" }, envKv)).alreadyCreated);
+
   // Producto que no existe: no crea el pedido.
   const missing = await call({ ...input, items: [{ handle: "no-existe", quantity: 1 }] });
   assert.strictEqual(missing.ok, false);

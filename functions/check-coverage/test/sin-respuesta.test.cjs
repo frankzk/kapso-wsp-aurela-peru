@@ -58,11 +58,19 @@ const decide = async (p, e) => (await api.routeFollowup(p, e)).json();
   pages = [[out("¿Confirmas y registro tu pedido?", 60), inb("ok", 5)]];
   assert.strictEqual((await decide(payload(), env())).next_edge, "reintentar");
 
-  // 4) Etapa terminal (pedido creado, no interesado, reclamo): no se consulta nada.
+  // 4) Rechazo definitivo: se deja sin contestar a proposito, sin consultar nada.
   fetches = 0;
   pages = [[inb("ya no quiero, gracias", 5)]];
-  for (const stage of ["orden_creada", "no_interesado", "reclamo"]) assert.strictEqual((await decide(payload({ stage }), env())).next_edge, "continuar");
+  for (const stage of ["no_interesado", "lead_perdido"]) assert.strictEqual((await decide(payload({ stage }), env())).next_edge, "continuar");
   assert.strictEqual(fetches, 0);
+  // Con pedido creado o reclamo SI se contesta: el cliente confirmo y no recibio su codigo / reclamo sin respuesta.
+  pages = [[out("¿Confirmas y registro tu pedido?", 60), inb("si", 6)]];
+  assert.strictEqual((await decide(payload({ stage: "orden_creada" }), env())).next_edge, "reintentar");
+  pages = [[inb("mi pedido llego roto, quiero mi dinero", 6)]];
+  assert.strictEqual((await decide(payload({ stage: "reclamo" }), env())).next_edge, "reintentar");
+  // ...salvo el "gracias" de despedida tras el pedido.
+  pages = [[out("Listo, tu pedido quedó registrado. *Código de pedido:* #AUR1", 60), inb("gracias", 6)]];
+  assert.strictEqual((await decide(payload({ stage: "orden_creada" }), env())).next_edge, "continuar");
 
   // 5) El envio del bot aparece en la segunda mirada (retraso del registro): no reintenta.
   pages = [[inb("Miraflores", 6)], [inb("Miraflores", 6), out("¡Genial, Miraflores! ¿me confirmas tus datos?", 1)]];

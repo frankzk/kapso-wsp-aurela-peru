@@ -468,6 +468,9 @@ function wooQuoteMismatchNote(quote, orderTotal) {
   return `\nOJO PRECIO: el bot le cotizo S/ ${money(quoted).toFixed(2)} y el pedido suma S/ ${money(orderTotal).toFixed(2)}. Confirmar con el cliente antes de cobrar.`;
 }
 
+const ORDER_DEDUPE_MS = 60 * 60 * 1000; // 1 h: cubre reintentos del agente, no bloquea una recompra posterior
+const ORDER_DEDUPE_TTL_S = 2 * 3600;
+
 async function handleWooOrder(input, env, opts = {}) {
   const woo = await getWooConfig(env);
   const dryRun = Boolean(input.dryRun || input.dry_run);
@@ -477,6 +480,30 @@ async function handleWooOrder(input, env, opts = {}) {
   const { lines, unresolved } = resolveWooLineItems(catalog, normalizeLineItems(input.lineItems || input.items || []));
   if (!lines.length || unresolved.length) {
     return json({ ok: false, reason: "products_not_found", unresolved, message: "No pude ubicar todos los productos en la tienda." });
+  }
+
+  // Mismo pedido dos veces en la misma conversacion (el agente reintenta, o vuelve a entrar tras un turno sin
+  // respuesta): no se crea otro; se devuelve el que ya existe con su codigo.
+  const conversationId = String(input.conversationId || input.conversation_id || "").trim();
+  const dedupeKey = conversationId && !opts.conversionType ? `pedido_conv:${conversationId}` : "";
+  const signature = lines.map((line) => `${line.variant.woo_id}x${line.quantity}`).sort().join("|");
+  if (dedupeKey && !dryRun && !truthyFlag(input.nuevoPedido ?? input.nuevo_pedido)) {
+    const prev = await kvGetJson(env, dedupeKey);
+    if (prev && prev.order && prev.signature === signature && Date.now() - Number(prev.at || 0) < ORDER_DEDUPE_MS) {
+      return json({
+        ok: true,
+        alreadyCreated: true,
+        backend: "woocommerce",
+        stage: "orden creada",
+        vars: STAGE_VARS.creada,
+        conversionStatus: "confirmed",
+        conversionType: "contraentrega",
+        order: prev.order,
+        message: "Este pedido YA estaba registrado en esta conversacion: no se creo otro. Dale al cliente su codigo de pedido "
+          + "(order.name). Solo si el cliente pide de verdad un segundo pedido igual, vuelve a llamar con nuevoPedido=true.",
+        customerMessage: "Listo, tu pedido quedo registrado. Nuestro equipo coordinara el despacho por aqui.",
+      });
+    }
   }
 
   const quote = input.quote || {};
@@ -592,6 +619,16 @@ async function handleWooOrder(input, env, opts = {}) {
   } catch {
     // La nota interna es un extra: el pedido ya quedo creado.
   }
+  const orderOut = {
+    id: created.id,
+    name: `#${created.number}`,
+    number: created.number,
+    legacyResourceId: String(created.id),
+    total: created.total,
+    statusUrl: null,
+    customer: null,
+  };
+  if (dedupeKey) await kvPutJson(env, dedupeKey, { signature, order: orderOut, at: Date.now() }, ORDER_DEDUPE_TTL_S);
 
   return json({
     ok: true,
@@ -604,15 +641,7 @@ async function handleWooOrder(input, env, opts = {}) {
     stockToValidate,
     outOfStockVariants,
     customerLookup: { searched: false, status: "skipped", reason: "woocommerce_guest" },
-    order: {
-      id: created.id,
-      name: `#${created.number}`,
-      number: created.number,
-      legacyResourceId: String(created.id),
-      total: created.total,
-      statusUrl: null,
-      customer: null,
-    },
+    order: orderOut,
     customerMessage: opts.customerMessage ? opts.customerMessage : stockToValidate
       ? "Listo, registre tu pedido. Queda sujeto a confirmacion de stock; nuestro equipo lo valida y te confirma por aqui."
       : "Listo, tu pedido quedo registrado. Nuestro equipo coordinara el despacho por aqui.",

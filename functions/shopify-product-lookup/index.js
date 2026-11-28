@@ -840,10 +840,22 @@ function extractProductNameCandidates(headline, body) {
     push(first);
   }
 
+  // 2c) Nombre propio en el cuerpo, sin ™ ni "Conoce": 2 a 4 palabras seguidas con mayuscula inicial
+  // ("Fat-Burn Shorts combina cintura alta..."). Las frases todo en MAYUSCULAS son gritos del anuncio, no nombres.
+  const properRe = new RegExp(`(?:^|[\\s¡¿(])([A-ZÁÉÍÓÚÑ][+\u2011${W}]*(?:\\s+[A-ZÁÉÍÓÚÑ0-9][+\u2011${W}]*){1,3})`, "g");
+  const bodyText = String(body || "").replace(/\s+/g, " ");
+  let proper = 0;
+  while ((m = properRe.exec(bodyText)) !== null && proper < 4) {
+    const phrase = m[1].replace(/\+$/, "");
+    if (!/[a-záéíóúüñ]/.test(phrase)) continue;
+    push(phrase);
+    proper += 1;
+  }
+
   // 3) El titular completo como candidato de baja prioridad (a veces es el nombre).
   if (headline) push(String(headline).replace(/[^\p{L}\p{N}\s'’-]/gu, " ").trim());
 
-  return out.slice(0, 6);
+  return out.slice(0, 8);
 }
 
 async function getKapsoConfig(env = globalThis) {

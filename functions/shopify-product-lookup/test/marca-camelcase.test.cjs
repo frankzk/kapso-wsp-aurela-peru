@@ -34,6 +34,11 @@ const livia = L.extractProductNameCandidates("🎄 ¡El Regalo Perfecto de Navid
 assert.ok(livia.includes("BOLSO LIVIA") && livia.includes("LIVIA"), JSON.stringify(livia));
 assert.ok(livia.indexOf("BOLSO LIVIA") < livia.indexOf("BOLSO") && livia.indexOf("LIVIA") < livia.indexOf("BOLSO"), "el tipo solo va al final: " + JSON.stringify(livia));
 assert.deepStrictEqual(L.extractProductNameCandidates("", "Conoce como funciona el producto"), [], "sin nombre propio no inventa candidatos");
+// Nombre propio en el cuerpo, sin ™ ni "Conoce" ("Fat-Burn Shorts combina cintura alta...").
+const fat = L.extractProductNameCandidates("Abdomen Más Liso Al Instante", "¿Buscas una prenda que moldee tu figura sin sentirse rígida o incómoda? Fat-Burn Shorts combina cintura alta con compresión 360° para suavizar visualmente el abdomen. ✅ Tejido elástico y transpirable ✅ Disponible en negro y beige Llévalo hoy por solo S/.129. 🚚 Envío gratis");
+assert.ok(fat.includes("Fat-Burn Shorts"), JSON.stringify(fat));
+assert.ok(!fat.some((c) => /Tejido|Llévalo|Disponible|Envío/.test(c)), "inicios de frase comunes no son nombres: " + JSON.stringify(fat));
+assert.ok(!livia.some((c) => /TODAVÍA|SABES/.test(c)), "frases en mayusculas no son nombres: " + JSON.stringify(livia));
 assert.strictEqual(L.productBrandMarkToken("Bolso de Hombro Livia™ - Bolso de Cuero PU de estilo clásico y sofisticado"), "livia");
 assert.strictEqual(L.productBrandMarkToken("AirClip 360™ – Mini Ventilador Recargable con Clip y Pantalla LED"), "airclip");
 assert.strictEqual(L.productBrandMarkToken("RestPro: Almohada de Tracción Inversa"), "", "sin marca registrada no hay token");

@@ -82,6 +82,27 @@ function req(body) { return { method: "POST", url: "http://x", text: async () =>
   assert.strictEqual(r4.found, true, "Livia: encuentra el producto del anuncio: " + JSON.stringify(r4).slice(0, 300));
   assert.match(r4.product.title, /Livia/);
   assert.strictEqual(await kvLivia.get("ctwa:120250089568410657"), "bolso-livia", "Livia: el anuncio queda aprendido");
+  // 5) Anuncio con el nombre propio al inicio de una frase, sin ™ ni "Conoce" ("Fat-Burn Shorts combina...").
+  globalThis.__AURELA_PUBLIC_CATALOG_CACHE = null;
+  const FAJAS = { products: [
+    ...BOLSOS.products,
+    { id: 6, handle: "fat-burn-shorts", title: "Fat‑Burn Shorts - Shorts para Quemar Grasa – Faja Moldeadora de Compresión y Control Abdomen", tags: [], variants: [{ id: 66, available: true, price: "129.00", title: "Default" }], images: [{ src: "//x/f.jpg" }], options: [] },
+    { id: 7, handle: "calzon-faja", title: "Calzón Faja Moldeador 360° SoyKora®", tags: [], variants: [{ id: 77, available: true, price: "89.00", title: "Default" }], images: [{ src: "//x/g.jpg" }], options: [] },
+  ] };
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("/products.json")) return { ok: true, json: async () => FAJAS };
+    if (u.includes("/products/fat-burn-shorts")) return { ok: true, json: async () => FAJAS.products.find((p) => p.handle === "fat-burn-shorts") };
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  const FAT_AD = { source_type: "ad", source_id: "120250064291440657", headline: "Abdomen Más Liso Al Instante",
+    body: "¿Buscas una prenda que moldee tu figura sin sentirse rígida o incómoda? Fat-Burn Shorts combina cintura alta con compresión 360° para suavizar visualmente el abdomen y definir la cintura desde el primer uso. ✅ Tejido elástico y transpirable ✅ Soporte en la zona lumbar ✅ Disponible en negro y beige Llévalo hoy por solo S/.129. 🚚 Envío gratis" };
+  const kvFat = fakeKV();
+  const r5 = await (await api.handleRequest(req({ input: { message: "Q precio tiene", conversationId: "c5", phoneNumberId: "1241790819006805" },
+    whatsapp_context: { messages: [{ text: { body: "¡Hola! Quiero más información" }, referral: FAT_AD }] } }), { KV: kvFat, sHOPIFYPUBLICSHOPDOMAIN: "aurela-fajas.test" })).json();
+  assert.strictEqual(r5.found, true, "Fat-Burn: encuentra el producto del anuncio: " + JSON.stringify(r5).slice(0, 300));
+  assert.match(r5.product.title, /Burn Shorts/);
+  assert.strictEqual(await kvFat.get("ctwa:120250064291440657"), "fat-burn-shorts");
   globalThis.fetch = prevFetch;
 
   console.log("OK: rescate por anuncio (mapa + respaldo) pasa todos los asserts");

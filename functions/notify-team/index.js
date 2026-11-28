@@ -85,9 +85,13 @@ async function handleRequest(request, env = globalThis) {
   // dispara aunque falte la config de Telegram.
   await postStoreHandoff(config, ctx, payload);
 
+  // "vars" en la respuesta de una herramienta guarda esas variables del flujo: un reclamo deja stage="reclamo" (corta
+  // los recordatorios automaticos) aunque el aviso por Telegram falle y sin depender de que el agente lo guarde.
+  const extra = isComplaint(payload.reason) ? { vars: { stage: "reclamo" } } : {};
+
   if (!config.token || !config.chatId) {
     // Falta credencial: no rompas el flujo, solo reporta ok=false (sin filtrar el token).
-    return json({ ok: false, reason: "missing_telegram_config" });
+    return json({ ok: false, reason: "missing_telegram_config", ...extra });
   }
 
   const text = buildMessage(payload, ctx);
@@ -114,18 +118,23 @@ async function handleRequest(request, env = globalThis) {
       } catch {
         // ignore parse errors
       }
-      return json({ ok: false, reason: "telegram_error", status: res.status, description });
+      return json({ ok: false, reason: "telegram_error", status: res.status, description, ...extra });
     }
 
-    return json({ ok: true });
+    return json({ ok: true, ...extra });
   } catch (err) {
-    return json({ ok: false, reason: "request_failed", error: String(err && err.message ? err.message : err) });
+    return json({ ok: false, reason: "request_failed", error: String(err && err.message ? err.message : err), ...extra });
   }
+}
+
+function isComplaint(reason) {
+  const r = String(reason || "").trim().toLowerCase();
+  return r.includes("reclamo") || r.includes("queja");
 }
 
 function headerFor(reason) {
   const r = String(reason || "").trim().toLowerCase();
-  if (r.includes("reclamo") || r.includes("queja")) return "🔴 <b>RECLAMO — atender URGENTE</b>";
+  if (isComplaint(r)) return "🔴 <b>RECLAMO — atender URGENTE</b>";
   if (r.includes("mayorista")) return "📦 <b>Pedido mayorista — coordinar</b>";
   // El bot no puede editar un pedido ya creado: un horario o cambio de dia de
   // entrega llega por aca para que reparto lo coordine.

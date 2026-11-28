@@ -97,13 +97,17 @@ async function presentar(input, payload, env) {
     try { await env.KV.put(`fu_media_idx:${conversationId}`, "0", { expirationTtl: KV_TTL_S }); } catch { /* KV opcional */ }
   }
 
+  const followupHint = `te quedó pendiente el *${copy.shortTitle}* — recuerda que en la mayoría de zonas pagas al recibir y el envío es gratis 🙌`;
   return {
     ok: true,
     origen,
     sent,
     product: { handle: product.handle || handle, title: product.title, price: money(product.price), compareAt: product.compare_at_price ? money(product.compare_at_price) : null, options: copy.options },
-    followupHint: `te quedó pendiente el *${copy.shortTitle}* — recuerda que en la mayoría de zonas pagas al recibir y el envío es gratis 🙌`,
-    instrucciones: "La presentacion YA se envio al cliente. No escribas texto ni mandes fotos ni botones. Guarda followup_hint (save_variable) con followupHint y llama complete_task."
+    followupHint,
+    // "vars" en la respuesta de una herramienta guarda esas variables del flujo: el recordatorio queda listo sin que
+    // el agente gaste otra llamada en save_variable.
+    vars: { followup_hint: followupHint },
+    instrucciones: "La presentacion YA se envio al cliente y el followup_hint ya quedo guardado. No escribas texto ni mandes fotos ni botones: llama complete_task."
       + (recipient.to ? "" : " " + PEDIR_CELULAR),
     ...(recipient.to ? {} : { contactoSinNumero: true }),
   };

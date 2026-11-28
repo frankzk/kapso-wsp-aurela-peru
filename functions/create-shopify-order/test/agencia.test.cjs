@@ -80,6 +80,8 @@ const shalom = (conv, extra = {}) => ({
   r = await call(shalom("c1"), env);
   assert.strictEqual(r.ok, true);
   assert.strictEqual(r.pending, true);
+  assert.strictEqual(r.vars.stage, "esperando_voucher", "la etapa la fija la herramienta");
+  assert.match(r.vars.followup_hint, /voucher del adelanto de S\/30 por Shalom/);
   assert.ok(!calls.some((c) => c.url.endsWith("/wc/v3/orders") && c.method === "POST"), "no crea el pedido todavia");
   assert.deepStrictEqual(JSON.parse(await env.KV.get("agencia_pend_index")), ["c1"]);
 
@@ -118,6 +120,7 @@ const shalom = (conv, extra = {}) => ({
   const before = calls.filter((c) => c.url.endsWith("/wc/v3/orders") && c.method === "POST").length;
   r = await call(shalom("c1", { top: { voucherReportado: true } }), env);
   assert.strictEqual(r.alreadyCreated, true);
+  assert.deepStrictEqual(r.vars, { stage: "orden_creada" });
   assert.strictEqual(calls.filter((c) => c.url.endsWith("/wc/v3/orders") && c.method === "POST").length, before, "sin duplicado");
   assert.ok(calls.some((c) => c.method === "PUT" && /voucher-reportado/.test(JSON.stringify(c.body))), "etiqueta voucher-reportado");
 
@@ -127,6 +130,7 @@ const shalom = (conv, extra = {}) => ({
   r = await call(shalom("c2", { top: { voucherReportado: true } }), env);
   assert.strictEqual(r.ok, true);
   assert.strictEqual(r.conversionType, "agencia");
+  assert.deepStrictEqual(r.vars, { stage: "orden_creada" }, "con el pedido creado se cortan los recordatorios");
   const post2 = calls.filter((c) => c.url.endsWith("/wc/v3/orders") && c.method === "POST").pop().body;
   assert.match(post2.meta_data.find((m) => m.key === "kapta_tags").value, /voucher-reportado/);
   assert.match(calls.filter((c) => /orders\/\d+\/notes$/.test(c.url)).pop().body.note, /^VOUCHER REPORTADO: validar el adelanto de S\/30/);
@@ -136,6 +140,7 @@ const shalom = (conv, extra = {}) => ({
   await call(shalom("c3"), env);
   r = await call({ conversationId: "c3", courier: "shalom", cancelarPendiente: true }, env);
   assert.strictEqual(r.cancelled, true);
+  assert.deepStrictEqual(r.vars, { stage: "no_interesado" });
   lastInboundTs = Date.now() - 20 * HOUR;
   const n = calls.filter((c) => c.url.endsWith("/wc/v3/orders") && c.method === "POST").length;
   await call({ agenciaSweep: true }, env);

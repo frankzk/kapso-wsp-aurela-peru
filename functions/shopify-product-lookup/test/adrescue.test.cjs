@@ -58,5 +58,31 @@ function req(body) { return { method: "POST", url: "http://x", text: async () =>
   const r3 = await (await api.handleRequest(req({ input: { message: "Precio" } }), { sHOPIFYPUBLICSHOPDOMAIN: "aurela.pe" })).json();
   assert.strictEqual(r3.found, false, "sin anuncio -> not_found");
 
+  // 4) Anuncio nuevo sin mapa, con el tipo delante de la marca y en MAYUSCULAS ("CONOCE EL BOLSO LIVIA DE AURELA"):
+  // se reconoce por la marca ™ del titulo, se presenta ESE bolso (no una lista de bolsos) y queda aprendido.
+  const BOLSOS = { products: [
+    ...CATALOG.products,
+    { id: 3, handle: "bolso-livia", title: "Bolso de Hombro Livia™ - Bolso de Cuero PU de estilo clásico y sofisticado", tags: [], variants: [{ id: 33, available: true, price: "129.00", title: "Default" }], images: [{ src: "//x/c.jpg" }], options: [] },
+    { id: 4, handle: "bolso-violette", title: "Bolso de Hombro Violette™ para Mujer - Cartera Elegante y Funcional", tags: [], variants: [{ id: 44, available: true, price: "169.00", title: "Default" }], images: [{ src: "//x/d.jpg" }], options: [] },
+    { id: 5, handle: "bolso-madison", title: "Bolso Madison Cartera de Cuero de Gran Capacidad para la Mujer Contemporánea", tags: [], variants: [{ id: 55, available: true, price: "149.00", title: "Default" }], images: [{ src: "//x/e.jpg" }], options: [] },
+  ] };
+  const prevFetch = globalThis.fetch;
+  globalThis.__AURELA_PUBLIC_CATALOG_CACHE = null; // el catalogo de los casos anteriores queda en memoria
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes("/products.json")) return { ok: true, json: async () => BOLSOS };
+    if (u.includes("/products/bolso-livia")) return { ok: true, json: async () => BOLSOS.products[2] };
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  const LIVIA_AD = { source_type: "ad", source_id: "120250089568410657", headline: "🎄 ¡El Regalo Perfecto de Navidad! 🎄🎁",
+    body: "¿TODAVÍA NO SABES QUÉ REGALAR ESTA NAVIDAD? 😍 Sorprende a esa mujer especial. 💕 ✨ CONOCE EL BOLSO LIVIA DE AURELA. Una combinación de elegancia, estilo clásico y practicidad para acompañarla todos los días." };
+  const kvLivia = fakeKV();
+  const r4 = await (await api.handleRequest(req({ input: { message: "¡Hola! Quiero más información", conversationId: "c4", phoneNumberId: "1241790819006805" },
+    whatsapp_context: { messages: [{ text: { body: "¡Hola! Quiero más información" }, referral: LIVIA_AD }] } }), { KV: kvLivia, sHOPIFYPUBLICSHOPDOMAIN: "aurela-livia.test" })).json();
+  assert.strictEqual(r4.found, true, "Livia: encuentra el producto del anuncio: " + JSON.stringify(r4).slice(0, 300));
+  assert.match(r4.product.title, /Livia/);
+  assert.strictEqual(await kvLivia.get("ctwa:120250089568410657"), "bolso-livia", "Livia: el anuncio queda aprendido");
+  globalThis.fetch = prevFetch;
+
   console.log("OK: rescate por anuncio (mapa + respaldo) pasa todos los asserts");
 })().catch((e) => { console.error("FALLO:", e.message); process.exit(1); });

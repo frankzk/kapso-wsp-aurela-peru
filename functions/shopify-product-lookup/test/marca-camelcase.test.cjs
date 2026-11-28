@@ -29,4 +29,12 @@ assert.deepStrictEqual(L.productIdentityTokens("Bamboo Cheese Board™ - Set Pre
 assert.ok(L.extractProductNameCandidates("🧦 ¡10 pares!", "Descubre el Pack de 10 Pares de Calcetines Tribal, diseñados").includes("Pack de 10 Pares de Calcetines Tribal"));
 assert.ok(L.extractProductNameCandidates("💕 Soporte", "¡Conoce POSTUREFIT de SoyKora, el brasier...").includes("POSTUREFIT"), "marca tras Conoce");
 assert.ok(L.extractProductNameCandidates("🛡️ Fuerza", "✨ Descubre CRUCIS+, la pulsera magnetica").includes("CRUCIS"), "marca tras Descubre");
+// Tipo + marca en MAYUSCULAS ("CONOCE EL BOLSO LIVIA DE AURELA"): la frase y la marca van antes que el tipo solo.
+const livia = L.extractProductNameCandidates("🎄 ¡El Regalo Perfecto de Navidad! 🎄🎁", "¿TODAVÍA NO SABES QUÉ REGALAR ESTA NAVIDAD? 😍 Sorprende a esa mujer especial. 💕 ✨ CONOCE EL BOLSO LIVIA DE AURELA. Una combinación de elegancia");
+assert.ok(livia.includes("BOLSO LIVIA") && livia.includes("LIVIA"), JSON.stringify(livia));
+assert.ok(livia.indexOf("BOLSO LIVIA") < livia.indexOf("BOLSO") && livia.indexOf("LIVIA") < livia.indexOf("BOLSO"), "el tipo solo va al final: " + JSON.stringify(livia));
+assert.deepStrictEqual(L.extractProductNameCandidates("", "Conoce como funciona el producto"), [], "sin nombre propio no inventa candidatos");
+assert.strictEqual(L.productBrandMarkToken("Bolso de Hombro Livia™ - Bolso de Cuero PU de estilo clásico y sofisticado"), "livia");
+assert.strictEqual(L.productBrandMarkToken("AirClip 360™ – Mini Ventilador Recargable con Clip y Pantalla LED"), "airclip");
+assert.strictEqual(L.productBrandMarkToken("RestPro: Almohada de Tracción Inversa"), "", "sin marca registrada no hay token");
 console.log("OK: marcas en camelCase no se parten (RestPro no cae en SunnyRoll Pro)");

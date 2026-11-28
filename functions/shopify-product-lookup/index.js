@@ -506,6 +506,9 @@ async function handleRequestCore(request, env = globalThis) {
         // siguientes recibian el producto equivocado.
         const adCompact = compactSearchText(normalizeSearchText([referral.headline, referral.body].filter(Boolean).join(" ")));
         const brandInAd = (p) => {
+          // La palabra con ™/® es la marca del producto ("Bolso de Hombro Livia™"): si el anuncio la nombra, es ese.
+          const mark = productBrandMarkToken(p?.title);
+          if (mark && adCompact.includes(mark)) return true;
           const identity = productIdentityTokens(p?.title);
           if (identity.length > 0 && identity.every((t) => adCompact.includes(t))) return true;
           const descriptor = productDescriptorTokens(p?.title);
@@ -781,6 +784,16 @@ function productIdentityTokens(title) {
     .map(compactSearchText);
 }
 
+// Marca registrada del titulo: la palabra justo antes de ™/®/© ("Bolso de Hombro Livia™" -> "livia";
+// "AirClip 360™" -> "airclip"). Vacio si el titulo no la trae o es una palabra generica.
+function productBrandMarkToken(title) {
+  const m = String(title || "").match(/([\p{L}\p{N}'’-]+)(?:\s+\d+)?\s*[™®©]/u);
+  if (!m) return "";
+  const word = normalizeSearchText(m[1]).split(/\s+/).filter(Boolean).pop() || "";
+  if (word.length < 4 || /^\d+$/.test(word) || IDENTITY_GENERIC.has(word) || PRODUCT_STOPWORDS.has(word)) return "";
+  return compactSearchText(word);
+}
+
 function extractProductNameCandidates(headline, body) {
   const text = [headline, body].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
   if (!text) return [];
@@ -807,10 +820,24 @@ function extractProductNameCandidates(headline, body) {
   while ((m = ourRe.exec(text)) !== null) push(m[1]);
 
   // 2b) Marca tras "Conoce / Descubre / Te presentamos" (a menudo en MAYUSCULAS y sin ™: "¡Conoce POSTUREFIT de...").
-  const introRe = new RegExp(`\\b(?:conoce|descubre|presentamos|presentamos a|te presentamos)\\s+(?:a\\s+|el\\s+|la\\s+|los\\s+|las\\s+|nuestr[oa]s?\\s+)?([+${W}]{4,})`, "gi");
+  // El nombre puede traer el tipo delante ("CONOCE EL BOLSO LIVIA DE AURELA"): se toma la frase hasta el primer conector
+  // y tambien su ultima palabra (la marca), antes que la primera sola ("BOLSO" seria una categoria, no un producto).
+  const introRe = new RegExp(`\\b(?:conoce|descubre|presentamos|presentamos a|te presentamos)\\s+(?:a\\s+|el\\s+|la\\s+|los\\s+|las\\s+|nuestr[oa]s?\\s+)?([+${W}]{4,}(?:\\s+[+${W}]{2,}){0,3})`, "gi");
+  const introStop = /^(de|del|para|con|y|e|en|que|es|un|una|unos|unas|el|la|los|las|tu|tus|su|sus|al|por|como|hoy|ya|aqui|aquí)$/i;
   while ((m = introRe.exec(text)) !== null) {
-    const word = m[1].replace(/\+$/, "");
-    if (/[A-ZÁÉÍÓÚÑ]/.test(word[0] || "") && !/^(una|unos|unas|como|todo|todos|esta|este|nuestra|nuestro)$/i.test(word)) push(word);
+    const tokens = [];
+    for (const raw of m[1].split(" ")) {
+      const word = raw.replace(/\+$/, "");
+      if (!/[A-ZÁÉÍÓÚÑ0-9]/.test(word[0] || "") || introStop.test(word)) break;
+      tokens.push(word);
+    }
+    const first = tokens[0] || "";
+    if (!/[A-ZÁÉÍÓÚÑ]/.test(first[0] || "") || /^(una|unos|unas|como|todo|todos|esta|este|nuestra|nuestro)$/i.test(first)) continue;
+    if (tokens.length > 1) {
+      push(tokens.join(" "));
+      push(tokens[tokens.length - 1]);
+    }
+    push(first);
   }
 
   // 3) El titular completo como candidato de baja prioridad (a veces es el nombre).
@@ -2035,4 +2062,4 @@ function safeError(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
-globalThis.__aurelaProductLookup = { withStockOnly, contactWithoutNumber, productIdentityTokens, productDescriptorTokens, adReferralText, extractProductNameCandidates, extractHandleCandidates, extractInlineReferral, handleRequest, handler, loadPublicCatalog, resolveAdText, searchCatalogProducts, searchCategoryProducts, scoreCatalogProduct, scoreCategoryProduct, cleanProductQuery, detectCategoryQuery, publicProductToNormalized };
+globalThis.__aurelaProductLookup = { withStockOnly, contactWithoutNumber, productIdentityTokens, productDescriptorTokens, productBrandMarkToken, adReferralText, extractProductNameCandidates, extractHandleCandidates, extractInlineReferral, handleRequest, handler, loadPublicCatalog, resolveAdText, searchCatalogProducts, searchCategoryProducts, scoreCatalogProduct, scoreCategoryProduct, cleanProductQuery, detectCategoryQuery, publicProductToNormalized };

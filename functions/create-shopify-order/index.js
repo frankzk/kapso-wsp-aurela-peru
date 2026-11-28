@@ -104,6 +104,7 @@ async function handleRequest(request, env = globalThis) {
     return json({
       ok: true,
       stage: "orden creada",
+      vars: STAGE_VARS.creada,
       conversionStatus: "confirmed",
       conversionType: "contraentrega",
       conversionTotal: Number(input.quote?.total ?? input.quote?.totalAmount ?? 0),
@@ -596,6 +597,7 @@ async function handleWooOrder(input, env, opts = {}) {
     ok: true,
     backend: "woocommerce",
     stage: "orden creada",
+    vars: STAGE_VARS.creada,
     conversionStatus: "confirmed",
     conversionType: opts.conversionType || "contraentrega",
     conversionTotal: Number(created.total ?? quote.total ?? 0),
@@ -1497,6 +1499,19 @@ function agencyStoredInput(input) {
   return out;
 }
 
+// "vars" en la respuesta de una herramienta guarda esas variables del flujo. La etapa queda fijada por el codigo (no
+// depende de que el agente llame save_variable): con orden_creada / no_interesado se cortan los recordatorios.
+const STAGE_VARS = {
+  creada: { stage: "orden_creada" },
+  desistio: { stage: "no_interesado" },
+  esperandoVoucher: (courier) => ({
+    stage: "esperando_voucher",
+    followup_hint: courier === "olva"
+      ? "quedamos en que enviabas el voucher de tu pago por Olva para dejar encaminado tu pedido 🙌"
+      : "quedamos en que enviabas el voucher del adelanto de S/30 por Shalom para dejar encaminado tu pedido 🙌",
+  }),
+};
+
 async function handleAgencyOrder(input, env) {
   const courier = agencyCourier(input) || "shalom";
   const conversationId = String(input.conversationId || input.conversation_id || "").trim();
@@ -1509,7 +1524,7 @@ async function handleAgencyOrder(input, env) {
 
   if (truthyFlag(input.cancelarPendiente ?? input.cancelar_pendiente)) {
     if (entry && entry.status === "pendiente" && !dryRun) await kvPutJson(env, key, { ...entry, status: "cancelado", cancelledAt: Date.now() });
-    return json({ ok: true, cancelled: Boolean(entry && entry.status === "pendiente"), message: "Pedido pendiente anulado: no se creara solo." });
+    return json({ ok: true, cancelled: Boolean(entry && entry.status === "pendiente"), ...(dryRun ? {} : { vars: STAGE_VARS.desistio }), message: "Pedido pendiente anulado: no se creara solo." });
   }
 
   // Ya creado (por voucher o a las 12 h): nunca dos pedidos de la misma conversacion.
@@ -1521,6 +1536,7 @@ async function handleAgencyOrder(input, env) {
     return json({
       ok: true,
       alreadyCreated: true,
+      ...(dryRun ? {} : { vars: STAGE_VARS.creada }),
       backend: "woocommerce",
       conversionType: "agencia",
       order: entry.order,
@@ -1557,6 +1573,7 @@ async function handleAgencyOrder(input, env) {
       dryRun,
       courier,
       saved: Boolean(key) && !dryRun,
+      ...(dryRun ? {} : { vars: STAGE_VARS.esperandoVoucher(courier) }),
       message: "Datos del pedido guardados (todavia NO es un pedido). Al cliente NO le digas que su pedido esta creado: "
         + "pidele el voucher. Cuando lo envie, vuelve a llamar create_shopify_order con voucherReportado=true. Si en 12 horas "
         + "desde su ultimo mensaje no llega, el pedido se crea solo para el equipo de adelantos.",

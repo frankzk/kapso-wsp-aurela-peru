@@ -43,8 +43,11 @@ async function edge(edges, hist, vars, conv, env) { HIST = hist; const r = await
 
   // Origen
   const O = ["anuncio", "organico"];
-  r = await edge(O, [inb(0, "¡Hola! Quiero más información", { referral: { source_type: "ad", source_id: "1" } }), out(5, "hola")], {}, "c-ad", env);
+  r = await edge(O, [inb(0, "¡Hola! Quiero más información", { referral: { source_type: "ad", source_id: "1" } }), out(5, "hola"), inb(9, "Lima")], {}, "c-ad", env);
   assert.strictEqual(r.next_edge, "anuncio");
+  // De anuncio pero nunca contesto tras la presentacion: tampoco sigue (recordatorios v2).
+  r = await edge(O, [inb(0, "¡Hola! Quiero más información", { referral: { source_type: "ad", source_id: "1" } }), out(5, "hola")], {}, "c-ad-mudo", env);
+  assert.deepStrictEqual(r, { next_edge: "organico", reason: "nunca_respondio" });
   r = await edge(O, [inb(0, "Tengo una consulta | Aurela https://aurela.pe/products/x"), out(5, "hola")], {}, "c-web", env);
   assert.strictEqual(r.next_edge, "organico");
   assert.strictEqual(env.KV.st.get("origen:c-web"), "organico", "se guarda en KV");

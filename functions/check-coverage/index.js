@@ -231,6 +231,17 @@ if (typeof addEventListener === "function") {
 
 async function handleRequest(request, env = globalThis) {
   const payload = await readJson(request);
+  const response = await handlePayload(payload, env);
+  try { await registerCart(payload, response, env); } catch { /* el registro nunca frena la respuesta */ }
+  return response;
+}
+
+async function handlePayload(payload, env) {
+  if (payload.carritoDebug || payload.carritoSweep) {
+    const out = payload.carritoSweep ? await maybeSweepCarts(env, { force: true }) : { ran: false };
+    const index = env?.KV ? await cartIndex(env) : [];
+    return json({ ok: true, sweep: out, pendientes: index.length, vencen_ya: index.filter((e) => Number(e.x || 0) <= Date.now()).length, activo: await remindersV2(env) });
+  }
 
   if (payload.watchdogDebug || payload.watchdogSeed || payload.forceSweep) {
     return watchdogAdmin(payload, env);
@@ -476,6 +487,193 @@ function isClosingAck(m) {
   return CLOSING_ACKS.has(k);
 }
 
+// ----- Recordatorios v2 (28-11-2026) -----
+// 1) Compra a medias: el cliente ya dio su ubicacion (el agente consulto cobertura) y dejo de contestar. Esa
+//    conversacion queda detenida dentro del agente, donde la escalera de seguimientos no corre. Un barrido (cada 5 min,
+//    montado sobre el trafico de decisiones) le manda hasta 2 recordatorios: a los 25 min y a las 3 h del ultimo
+//    mensaje del bot. Nada si ya hay pedido, si lo atiende una persona, si se despidio o si pasaron 23 h.
+// 2) Despedida: quien cierra con "gracias", "la proxima semana", "yo te aviso"... no recibe recordatorios.
+// 3) Quien nunca contesto tras la presentacion recibe 3 recordatorios, no 6.
+// Apagado de emergencia sin desplegar: KV recordatorios_v2 = "off" (vuelve el comportamiento anterior).
+const SALES_WORKFLOW_ID = "9c2ad1b6-c99c-432a-ba19-42882d07bd5d";
+const SALES_PHONE_NUMBER_ID = "1241790819006805";
+const CART_INDEX_KEY = "carrito_index";
+const CART_SWEEP_EVERY_MS = 5 * 60 * 1000;
+const CART_DELAYS_MS = [25 * 60 * 1000, 3 * 60 * 60 * 1000]; // desde el ultimo mensaje del bot
+const CART_MAX_PER_SWEEP = 3;
+const CART_WINDOW_MS = 23 * 60 * 60 * 1000;  // ventana de WhatsApp desde el ultimo mensaje del cliente
+const CART_MAX_AGE_MS = 30 * 60 * 60 * 1000;
+const CART_INDEX_MAX = 400;
+const CART_INDEX_TTL_S = 2 * 24 * 3600;
+const CART_RETRY_MS = 10 * 60 * 1000;
+
+async function remindersV2(env) {
+  try { return !(env?.KV && (await env.KV.get("recordatorios_v2")) === "off"); } catch { return true; }
+}
+
+const FAREWELL_ACKS = new Set([
+  "igualmente", "de nada", "bendiciones", "saludos", "buenas noches", "chau", "chao", "hasta luego", "nos vemos",
+  "cuidese", "cuidate", "que tenga buen dia", "buen dia igualmente",
+]);
+const THANKS_RE = /^(muchas |mil |muchisimas |ok |oka |okey |ya |listo |bueno |esta bien |bien |perfecto |vale )?gracias( (amiga|amigo|senorita|srta|joven|linda|bendiciones|igualmente|saludos|por la informacion|por la info|por la oferta|por todo|por su atencion|por tu atencion|muy amable|ok|listo))*$/;
+const POSTPONE_RE = /\b(proxima semana|otro dia|otra oportunidad|otra ocasion|otro momento|mas adelante|(mas tarde|luego|despues) (te |le |les )?(aviso|escribo|confirmo|hablo|llamo)|sera para la proxima|para la proxima|(te|le|les|yo) aviso|me estare comunicando|yo me comunico|me comunico con|yo (te|le|les) escribo|lo voy a pensar|lo pensare|voy a pensarlo|a fin de mes|fin de mes|la quincena|cuando cobre|cuando me paguen)\b/;
+
+function isGoodbye(m) {
+  if (!m || (m.type && m.type !== "text")) return false;
+  const raw = msgText(m);
+  if (!raw.trim() || raw.includes("?")) return false; // una pregunta nunca es despedida
+  const k = ackKey(raw);
+  if (!k || k.split(" ").length > 14) return false;
+  return FAREWELL_ACKS.has(k) || THANKS_RE.test(k) || POSTPONE_RE.test(k);
+}
+
+const msgDir = (m) => m?.kapso?.direction || m?.direction;
+
+async function customerSaidGoodbye(payload, env) {
+  const msgs = await liveConversationMessages(payload, env, { limit: 12 });
+  if (!msgs || !msgs.length) return false;
+  const lastIn = [...msgs].reverse().find((m) => msgDir(m) === "inbound" && m.type !== "reaction");
+  return isGoodbye(lastIn);
+}
+
+async function customerNeverEngaged(payload, env) {
+  const msgs = await liveConversationMessages(payload, env, { limit: 40 });
+  if (!msgs || !msgs.length || msgs.length >= 40) return false;
+  const firstOut = msgs.findIndex((m) => msgDir(m) === "outbound");
+  if (firstOut < 0) return false;
+  return !msgs.slice(firstOut + 1).some((m) => msgDir(m) === "inbound" && m.type !== "reaction");
+}
+
+async function cartIndex(env) {
+  try { const raw = await env.KV.get(CART_INDEX_KEY); const v = raw ? JSON.parse(raw) : []; return Array.isArray(v) ? v : []; } catch { return []; }
+}
+
+// El agente consulto cobertura dentro del flujo de ventas: la conversacion entra a la lista de compras a medias.
+async function registerCart(payload, response, env) {
+  if (!env?.KV || Array.isArray(payload.available_edges)) return;
+  const ctx = isPlainObject(payload.execution_context) ? payload.execution_context : null;
+  if (!ctx) return;
+  const sys = isPlainObject(ctx.system) ? ctx.system : {};
+  const conv = isPlainObject(ctx.context) ? String(ctx.context.conversation_id || "") : "";
+  if (!conv || (sys.workflow_id || sys.flow_id) !== SALES_WORKFLOW_ID) return;
+  let body = null;
+  try { body = await response.clone().json(); } catch { return; }
+  const mode = body && body.shippingMode;
+  if (mode !== "contraentrega" && mode !== "agencia") return;
+  if (!(await remindersV2(env))) return;
+  const now = Date.now();
+  const index = (await cartIndex(env)).filter((e) => e && e.c !== conv && now - Number(e.t || 0) < CART_MAX_AGE_MS);
+  index.push({ c: conv, m: mode === "agencia" ? "a" : "c", n: 0, t: now, x: now + CART_DELAYS_MS[0] });
+  await env.KV.put(CART_INDEX_KEY, JSON.stringify(index.slice(-CART_INDEX_MAX)), { expirationTtl: CART_INDEX_TTL_S });
+}
+
+function cartReminderText(n, mode, product) {
+  const de = product ? ` de *${product}*` : "";
+  if (n === 0) {
+    return mode === "a"
+      ? `Hola 👋 Tu pedido${de} quedó a un paso 🙌 ¿Lo terminamos? Respóndeme por aquí y lo dejo encaminado.`
+      : `Hola 👋 Tu pedido${de} quedó a un paso 🙌 ¿Lo terminamos? Respóndeme por aquí y lo dejo listo con *pago al recibir*.`;
+  }
+  return `Sigo por aquí 😊 Si gustas, dejamos listo tu pedido${de} hoy mismo: me respondes por aquí y lo terminamos en un minuto.`;
+}
+
+// Un paso del barrido para una conversacion. Devuelve { remove: true } o la entrada actualizada.
+async function cartStep(env, cfg, entry, now) {
+  const keep = (x) => ({ ...entry, x });
+  if (now - Number(entry.t || 0) > CART_MAX_AGE_MS) return { remove: true, why: "vieja" };
+  const api = async (path, init) => {
+    const res = await fetch(`${cfg.kapsoApiBase}${path}`, { ...(init || {}), headers: { "X-API-Key": cfg.kapsoApiKey, "Content-Type": "application/json" } });
+    if (!res.ok) return null;
+    try { return await res.json(); } catch { return null; }
+  };
+  const list = await api(`/meta/whatsapp/v24.0/${SALES_PHONE_NUMBER_ID}/messages?conversation_id=${encodeURIComponent(entry.c)}&limit=30`);
+  if (!list || !Array.isArray(list.data)) return keep(now + CART_RETRY_MS);
+  const msgs = list.data.slice().sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0));
+  const ins = msgs.filter((m) => msgDir(m) === "inbound" && m.type !== "reaction");
+  const outs = msgs.filter((m) => msgDir(m) === "outbound");
+  if (!ins.length || !outs.length) return { remove: true, why: "sin_mensajes" };
+  const lastIn = ins[ins.length - 1];
+  const lastOut = outs[outs.length - 1];
+  const tsMs = (m) => Number(m.timestamp || 0) * 1000;
+  if (now - tsMs(lastIn) > CART_WINDOW_MS) return { remove: true, why: "fuera_de_ventana" };
+  if (outs.some((m) => /#AUR|c[oó]digo de pedido/i.test(msgText(m)))) return { remove: true, why: "ya_tiene_pedido" };
+  if (isGoodbye(lastIn)) return { remove: true, why: "se_despidio" };
+
+  const execs = await api(`/platform/v1/workflows/${SALES_WORKFLOW_ID}/executions?per_page=5&whatsapp_conversation_id=${encodeURIComponent(entry.c)}`);
+  const exec = execs && Array.isArray(execs.data)
+    ? execs.data.slice().sort((a, b) => String(b.started_at || "").localeCompare(String(a.started_at || "")))[0] : null;
+  if (!exec) return keep(now + CART_RETRY_MS);
+  if (exec.status !== "waiting") return { remove: true, why: `estado_${exec.status}` }; // la atiende una persona o termino
+  const step = (exec.current_step && exec.current_step.identifier) || "";
+  // En la escalera de seguimientos ya recibe recordatorios: se vuelve a mirar mas tarde por si regresa al agente.
+  if (step !== "sales-agent") return keep(now + 30 * 60 * 1000);
+  const detail = await api(`/platform/v1/workflow_executions/${exec.id}`);
+  const stage = String(detail?.data?.execution_context?.vars?.stage || "").toLowerCase();
+  if (FOLLOWUP_TERMINAL_MARKERS.some((marker) => stage.includes(marker))) return { remove: true, why: "etapa_terminal" };
+
+  // El bot aun no contesta el ultimo mensaje del cliente: no es momento de recordar.
+  if (tsMs(lastIn) > tsMs(lastOut)) return keep(now + CART_RETRY_MS);
+  const n = Number(entry.n || 0);
+  const due = tsMs(lastOut) + CART_DELAYS_MS[Math.min(n, CART_DELAYS_MS.length - 1)];
+  if (now < due) return keep(due);
+  if (isQuietHourPeru()) return keep(now + 30 * 60 * 1000);
+
+  const digits = (v) => String(v || "").replace(/\D/g, "");
+  const phone = digits(lastIn?.kapso?.phone_number || lastIn.from);
+  const bsuid = ins.map((m) => m.from_user_id).find(Boolean);
+  const dest = phone.length >= 9 ? { to: phone } : (bsuid ? { recipient: bsuid } : null);
+  if (!dest) return { remove: true, why: "sin_destinatario" };
+  let product = "";
+  try {
+    const lp = JSON.parse((await env.KV.get(`last_product:${entry.c}`)) || "null");
+    product = lp && lp.title ? String(lp.title).split(/\s[-–—]\s|:\s/)[0].trim().slice(0, 60) : "";
+  } catch { product = ""; }
+  const sent = await api(`/meta/whatsapp/v24.0/${SALES_PHONE_NUMBER_ID}/messages`, {
+    method: "POST",
+    body: JSON.stringify({ messaging_product: "whatsapp", ...dest, type: "text", text: { preview_url: false, body: cartReminderText(n, entry.m, product) } }),
+  });
+  if (!sent || !sent.messages || !sent.messages[0] || !sent.messages[0].id) return { remove: true, why: "envio_fallo" };
+  if (n + 1 >= CART_DELAYS_MS.length) return { remove: true, why: "recordatorios_completos", sent: true };
+  return { ...entry, n: n + 1, x: now + CART_DELAYS_MS[n + 1], sent: true };
+}
+
+async function maybeSweepCarts(env, { force = false } = {}) {
+  try {
+    if (!env?.KV) return { ran: false, reason: "sin_kv" };
+    const now = Date.now();
+    if (!force) {
+      const last = Number(await env.KV.get("carrito_sweep_at")) || 0;
+      if (now - last < CART_SWEEP_EVERY_MS) return { ran: false, reason: "compuerta" };
+    }
+    await env.KV.put("carrito_sweep_at", String(now), { expirationTtl: 24 * 3600 });
+    if (!(await remindersV2(env))) return { ran: false, reason: "apagado" };
+    const cfg = await watchdogConfig(env);
+    if (!cfg.kapsoApiKey) return { ran: false, reason: "sin_clave" };
+    const due = (await cartIndex(env)).filter((e) => e && Number(e.x || 0) <= now).slice(0, CART_MAX_PER_SWEEP);
+    if (!due.length) return { ran: true, processed: 0 };
+    const results = [];
+    for (const entry of due) {
+      let r;
+      try { r = await cartStep(env, cfg, entry, now); } catch { r = { ...entry, x: now + CART_RETRY_MS }; }
+      results.push({ c: entry.c, r });
+    }
+    // Se relee la lista antes de escribir: mientras tanto pudo entrar otra conversacion.
+    const fresh = await cartIndex(env);
+    const next = [];
+    for (const e of fresh) {
+      const hit = results.find((x) => x.c === e.c);
+      if (!hit) { next.push(e); continue; }
+      if (hit.r.remove) continue;
+      const { sent, why, ...rest } = hit.r;
+      next.push(Number(e.t || 0) > Number(rest.t || 0) ? e : rest); // re-registrada durante el barrido: gana la nueva
+    }
+    await env.KV.put(CART_INDEX_KEY, JSON.stringify(next), { expirationTtl: CART_INDEX_TTL_S });
+    return { ran: true, processed: results.length, sent: results.filter((x) => x.r.sent).length, results: results.map((x) => ({ c: x.c, why: x.r.why || null, sent: Boolean(x.r.sent) })) };
+  } catch (error) {
+    return { ran: false, reason: "error", error: String(error && error.message || error) };
+  }
+}
+
 // ----- Red de seguridad: turno sin respuesta (28-11-2026) -----
 // El agente puede cerrar su turno (complete_task) sin que al cliente le llegue nada: un modelo que llama la
 // herramienta en vez de escribir, o una conversacion a medias que conserva instrucciones viejas tras un cambio de
@@ -623,7 +821,14 @@ async function routeFollowup(payload, env) {
       ? payload.whatsapp_context.messages
       : [];
     if (edges.includes("anuncio") && edges.includes("organico")) {
-      try { return json({ next_edge: await conversationOrigin(payload, env) }); } catch { return json({ next_edge: "anuncio" }); }
+      try {
+        const origin = await conversationOrigin(payload, env);
+        // Tras el 3er recordatorio: quien nunca contesto nada no recibe los otros tres (misma salida que "organico").
+        if (origin === "anuncio" && await remindersV2(env) && await customerNeverEngaged(payload, env)) {
+          return json({ next_edge: "organico", reason: "nunca_respondio" });
+        }
+        return json({ next_edge: origin });
+      } catch { return json({ next_edge: "anuncio" }); }
     }
     if (edges.includes("responder") && edges.includes("callar")) {
       try { return json(await decideAckGuard(payload, env, vars)); } catch (error) { return json({ next_edge: "responder", error: String(error && error.message || error) }); }
@@ -643,17 +848,23 @@ async function routeFollowup(payload, env) {
     }
     if (edges.includes("timeout") && edges.includes("respondio")) {
       const edge = resolveResume(system, messages);
-      if (edge === "timeout") await maybeSweepAgencia(env);
+      if (edge === "timeout") { await maybeSweepAgencia(env); await maybeSweepCarts(env); }
       return json({ next_edge: edge });
     }
     if (edges.includes("terminar")) {
       await maybeSweepAgencia(env);
+      await maybeSweepCarts(env);
       const stage = String(vars.stage || "").toLowerCase();
       const isTerminal = FOLLOWUP_TERMINAL_MARKERS.some((marker) => stage.includes(marker));
-      return json({ next_edge: isTerminal ? "terminar" : "seguir" });
+      if (isTerminal) return json({ next_edge: "terminar" });
+      // Quien se despide ("gracias", "la proxima semana", "yo te aviso") no recibe recordatorios.
+      let bye = false;
+      try { bye = (await remindersV2(env)) && (await customerSaidGoodbye(payload, env)); } catch { bye = false; }
+      return json(bye ? { next_edge: "terminar", reason: "cliente_se_despidio" } : { next_edge: "seguir" });
     }
     if (edges.includes("esperar")) {
       await maybeSweepAgencia(env);
+      await maybeSweepCarts(env);
       // Decision de "Horario": silencio nocturno Peru primero; luego el freno
       // por numero (una sola conversacion manda recordatorios por ventana).
       if (isQuietHourPeru()) return json({ next_edge: "esperar" });
@@ -1456,6 +1667,12 @@ async function watchdogAdmin(payload, env) {
 }
 
 globalThis.__aurelaCheckCoverage = {
+  isGoodbye,
+  customerSaidGoodbye,
+  customerNeverEngaged,
+  registerCart,
+  maybeSweepCarts,
+  cartReminderText,
   turnLeftUnanswered,
   lastUnansweredInbound,
   routeFollowup,

@@ -567,6 +567,23 @@ async function registerCart(payload, response, env) {
   await env.KV.put(CART_INDEX_KEY, JSON.stringify(index.slice(-CART_INDEX_MAX)), { expirationTtl: CART_INDEX_TTL_S });
 }
 
+// Nombre corto para mencionarlo en un mensaje: la parte antes del guion; si aun es larga, se corta en
+// una palabra completa (nunca a media palabra) y sin terminar en un conector suelto.
+const BOT_NO_TIENE_RE = /\b(no (disponemos de|contamos con|tenemos|manejamos|vendemos) (ese|esa|esos|esas|otro|otra|otros|otras|modelos?|tallas?|color|colores|stock|productos?|mas|ningun[a-z]*)|por el momento no (disponemos|contamos|tenemos)|sin stock|agotad[oa]s?)\b/;
+function shortProductName(title, max = 34) {
+  const base = String(title || "").split(/\s[-–—]\s|:\s/)[0].replace(/\s+/g, " ").trim();
+  if (base.length <= max) return base;
+  const words = base.split(" ");
+  const out = [];
+  const cut = Math.min(max, 28); // al recortar se deja mas corto: asi no queda una frase a medias ("... de Alta")
+  for (const w of words) {
+    if ((out.concat(w).join(" ")).length > cut) break;
+    out.push(w);
+  }
+  while (out.length > 1 && /^(de|del|la|el|los|las|con|para|y|en|a|por|sin)$/i.test(out[out.length - 1])) out.pop();
+  return out.join(" ") || base.slice(0, max);
+}
+
 function cartReminderText(n, mode, product) {
   const de = product ? ` de *${product}*` : "";
   if (n === 0) {
@@ -598,6 +615,8 @@ async function cartStep(env, cfg, entry, now) {
   if (now - tsMs(lastIn) > CART_WINDOW_MS) return { remove: true, why: "fuera_de_ventana" };
   if (outs.some((m) => /#AUR|c[oó]digo de pedido/i.test(msgText(m)))) return { remove: true, why: "ya_tiene_pedido" };
   if (isGoodbye(lastIn)) return { remove: true, why: "se_despidio" };
+  // El bot le acaba de decir que no tiene lo que busca: recordarle "tu pedido" seria fuera de lugar.
+  if (tsMs(lastOut) >= tsMs(lastIn) && BOT_NO_TIENE_RE.test(ackKey(msgText(lastOut)))) return { remove: true, why: "bot_no_tiene_lo_pedido" };
 
   const execs = await api(`/platform/v1/workflows/${SALES_WORKFLOW_ID}/executions?per_page=5&whatsapp_conversation_id=${encodeURIComponent(entry.c)}`);
   const exec = execs && Array.isArray(execs.data)
@@ -626,7 +645,7 @@ async function cartStep(env, cfg, entry, now) {
   let product = "";
   try {
     const lp = JSON.parse((await env.KV.get(`last_product:${entry.c}`)) || "null");
-    product = lp && lp.title ? String(lp.title).split(/\s[-–—]\s|:\s/)[0].trim().slice(0, 60) : "";
+    product = lp && lp.title ? shortProductName(lp.title) : "";
   } catch { product = ""; }
   const sent = await api(`/meta/whatsapp/v24.0/${SALES_PHONE_NUMBER_ID}/messages`, {
     method: "POST",
@@ -1673,6 +1692,7 @@ globalThis.__aurelaCheckCoverage = {
   registerCart,
   maybeSweepCarts,
   cartReminderText,
+  shortProductName,
   turnLeftUnanswered,
   lastUnansweredInbound,
   routeFollowup,

@@ -131,6 +131,7 @@ const sweep = (e) => api.maybeSweepCarts(e, { force: true });
   const base = [inb("Hola", 90), out("presentacion", 89), inb("Miraflores", 60)];
   await quita("q1", [...base, out("Listo, tu pedido quedó registrado. *Código de pedido:* #AUR901", 40)], { status: "waiting", step: "sales-agent" }, "ya_tiene_pedido");
   await quita("q2", [...base, out("¿me confirmas tus datos?", 50), inb("gracias, la próxima semana le aviso", 45), out("¡Dale!", 44)], { status: "waiting", step: "sales-agent" }, "se_despidio");
+  await quita("q6", [...base, inb("soy alergica a lo sintetico, cual seria", 52), out("Por el momento no disponemos de modelos en 100% algodón. Si buscas otra cosa me avisas.", 50)], { status: "waiting", step: "sales-agent" }, "bot_no_tiene_lo_pedido");
   await quita("q3", [...base, out("¿me confirmas tus datos?", 50)], { status: "handoff", step: "sales-agent" }, "estado_handoff");
   await quita("q4", [...base, out("¿me confirmas tus datos?", 50)], { status: "waiting", step: "sales-agent", stage: "reclamo" }, "etapa_terminal");
   await quita("q5", [inb("Hola", 26 * 60), out("presentacion", 26 * 60 - 1), inb("Miraflores", 24 * 60), out("¿datos?", 24 * 60 - 1)], { status: "waiting", step: "sales-agent" }, "fuera_de_ventana");
@@ -142,6 +143,13 @@ const sweep = (e) => api.maybeSweepCarts(e, { force: true });
   await age(e, "k1", { x: Date.now() - 1000 }); await age(e, "k2", { x: Date.now() - 1000 }); sentMsgs.length = 0;
   await sweep(e);
   assert.strictEqual(sentMsgs.length, 0); assert.strictEqual((await index(e)).length, 2);
+
+  // Nombre corto del producto: nunca cortado a media palabra ni terminado en un conector.
+  assert.strictEqual(api.shortProductName("AirClip 360™ – Mini Ventilador Recargable con Clip y Pantalla LED"), "AirClip 360™");
+  assert.strictEqual(api.shortProductName("PostureFit Brasier Corrector de Postura con Soporte Ergonómico en X"), "PostureFit Brasier Corrector");
+  assert.strictEqual(api.shortProductName("Bóxer Confort"), "Bóxer Confort");
+  assert.strictEqual(api.shortProductName("Fat‑Burn Shorts Reductores de Alta Compresión para Mujer"), "Fat‑Burn Shorts Reductores");
+  assert.strictEqual(api.shortProductName("Bividi Camiseta de Alta Compresión"), "Bividi Camiseta de Alta Compresión");
 
   // Compuerta de 5 minutos y apagado de emergencia.
   e = env(); await coverage("g1", e);

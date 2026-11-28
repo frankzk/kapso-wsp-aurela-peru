@@ -476,6 +476,54 @@ function isClosingAck(m) {
   return CLOSING_ACKS.has(k);
 }
 
+// ----- Red de seguridad: turno sin respuesta (28-11-2026) -----
+// El agente puede cerrar su turno (complete_task) sin que al cliente le llegue nada: un modelo que llama la
+// herramienta en vez de escribir, o una conversacion a medias que conserva instrucciones viejas tras un cambio de
+// prompt/modelo. Antes eso era silencio hasta el primer recordatorio. Ahora, al salir del agente, si lo ULTIMO de la
+// conversacion es un mensaje del cliente (no un acuse de cierre ni una reaccion), el flujo toma "reintentar":
+// espera corta y vuelve al agente, que arma su contexto de nuevo y responde. Una sola vez por mensaje (marca en KV).
+// Apagado de emergencia sin desplegar: KV red_sin_respuesta = "off".
+const UNANSWERED_MAX_AGE_S = 30 * 60;
+const UNANSWERED_MARK_TTL_S = 6 * 3600;
+const UNANSWERED_RECHECK_MS = 2500;
+
+function lastUnansweredInbound(msgs) {
+  if (!Array.isArray(msgs) || !msgs.length) return null;
+  const dir = (m) => m?.kapso?.direction || m?.direction;
+  const last = msgs[msgs.length - 1];
+  if (dir(last) !== "inbound" || last.type === "sticker") return null;
+  if (isClosingAck(last)) {
+    // Un "ok"/"gracias"/reaccion solo se contesta si el bot habia dejado una pregunta pendiente.
+    if (last.type === "reaction" || /^reacted with /i.test(msgText(last))) return null;
+    const prevOut = [...msgs].reverse().find((m) => dir(m) === "outbound");
+    if (!prevOut || !msgText(prevOut).includes("?")) return null;
+  }
+  return last;
+}
+
+async function turnLeftUnanswered(payload, env, vars) {
+  if (!env?.KV) return false; // sin KV no hay como limitar a un reintento por mensaje
+  const stage = String(vars?.stage || "").toLowerCase();
+  if (FOLLOWUP_TERMINAL_MARKERS.some((marker) => stage.includes(marker))) return false;
+  const { conversationId } = whatsappConversation(payload);
+  if (!conversationId) return false;
+  if ((await env.KV.get("red_sin_respuesta")) === "off") return false;
+  const markOf = (m) => String(m.id || m.timestamp || "");
+  const fresh = (m) => { const ts = Number(m.timestamp || 0); return ts > 0 && Date.now() / 1000 - ts <= UNANSWERED_MAX_AGE_S; };
+
+  let last = lastUnansweredInbound(await liveConversationMessages(payload, env, { limit: 12 }));
+  if (!last || !fresh(last)) return false;
+  const key = `sin_resp:${conversationId}`;
+  if ((await env.KV.get(key)) === markOf(last)) return false; // ya se reintento por este mensaje: no hacer bucle
+  // El envio del bot puede tardar un instante en figurar: se vuelve a mirar antes de decidir.
+  const wait = Number(env.UNANSWERED_RECHECK_MS ?? UNANSWERED_RECHECK_MS);
+  if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+  last = lastUnansweredInbound(await liveConversationMessages(payload, env, { limit: 12 }));
+  if (!last || !fresh(last)) return false;
+  await env.KV.put(key, markOf(last), { expirationTtl: UNANSWERED_MARK_TTL_S });
+  return true;
+}
+
 function whatsappConversation(payload) {
   const ctx = isPlainObject(payload.execution_context) ? payload.execution_context : {};
   const conv = (payload.whatsapp_context && payload.whatsapp_context.conversation) || {};
@@ -584,7 +632,11 @@ async function routeFollowup(payload, env) {
       const pending = String((vars.pending_retry != null ? vars.pending_retry : "")).trim().toLowerCase();
       const other = edges.find((e) => e !== "reintentar") || edges[0] || "";
       const on = pending && pending !== "0" && pending !== "false" && pending !== "no";
-      return json({ next_edge: on ? "reintentar" : other });
+      if (on) return json({ next_edge: "reintentar" });
+      // Red de seguridad: el agente cerro su turno sin que el cliente recibiera respuesta -> se reactiva y contesta.
+      let unanswered = false;
+      try { unanswered = await turnLeftUnanswered(payload, env, vars); } catch { unanswered = false; }
+      return json(unanswered ? { next_edge: "reintentar", reason: "turno_sin_respuesta" } : { next_edge: other });
     }
     if (edges.includes("timeout") && edges.includes("respondio")) {
       const edge = resolveResume(system, messages);
@@ -1401,6 +1453,9 @@ async function watchdogAdmin(payload, env) {
 }
 
 globalThis.__aurelaCheckCoverage = {
+  turnLeftUnanswered,
+  lastUnansweredInbound,
+  routeFollowup,
   maybeSweepAgencia,
   deliveryCalendar,
   sameDayUrgentInfo,

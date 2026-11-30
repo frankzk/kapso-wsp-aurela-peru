@@ -782,6 +782,39 @@ async function conversationOrigin(payload, env) {
   return origin;
 }
 
+// Primer turno sin modelo: muchos clientes mandan "precio" segundos despues de su primer mensaje, mientras la
+// presentacion (que ya trae precio y promos) esta saliendo o recien llego. Ese mensaje ya quedo contestado: no se
+// despierta al agente. Solo si la presentacion la envio el sistema (vars.presentacion_auto), el ultimo mensaje nuestro
+// es el bloque de promos, y el cliente escribio antes de el o a lo mas 20 s despues.
+const PRICE_ONLY_WORDS = new Set(("hola holaa ola buenas buenos buen dia dias tarde tardes noche noches quiero quisiera deseo me "
+  + "gustaria saber mas informacion info sobre el la los las del de y su precio precios costo costos cuanto cuesta cuestan "
+  + "vale valen sale esta es cual que tiene promociones promocion promos promo oferta ofertas por favor porfa porfavor "
+  + "porfis xfa xf x fa gracias interesa").split(" "));
+const AUTO_PRICE_GRACE_S = 20;
+const AUTO_PRICE_WINDOW_S = 180;
+
+function isPriceOnlyMessage(m) {
+  if (!m || (m.type && m.type !== "text")) return false;
+  const words = ackKey(msgText(m)).split(" ").filter(Boolean);
+  return words.length > 0 && words.length <= 12 && words.every((w) => PRICE_ONLY_WORDS.has(w));
+}
+
+function presentationJustAnswered(msgs, lastIn, vars, nowS = Date.now() / 1000) {
+  if (!/^SI:/.test(String(vars.presentacion_auto || ""))) return false;
+  if (!isPriceOnlyMessage(lastIn)) return false;
+  const dir = (m) => m?.kapso?.direction || m?.direction;
+  const outs = msgs.filter((m) => dir(m) === "outbound");
+  const lastOut = outs[outs.length - 1];
+  if (!lastOut || !/Promociones disponibles|Aprovecha hoy/i.test(msgText(lastOut))) return false;
+  const outTs = Number(lastOut.timestamp || 0);
+  const inTs = Number(lastIn.timestamp || 0);
+  if (nowS - outTs > AUTO_PRICE_WINDOW_S) return false;
+  // Todo lo que el cliente escribio despues de su primer mensaje tiene que ser de este tipo (nada pendiente de leer).
+  const ins = msgs.filter((m) => dir(m) === "inbound" && m.type !== "reaction");
+  if (ins.slice(1).some((m) => !isPriceOnlyMessage(m))) return false;
+  return inTs - outTs <= AUTO_PRICE_GRACE_S;
+}
+
 async function decideAckGuard(payload, env, vars) {
   const stage = String(vars.stage || "").toLowerCase();
   if (ACK_GUARD_ACTIVE_STAGES.some((s) => stage.includes(s))) return { next_edge: "responder", reason: "etapa_de_cierre" };
@@ -789,6 +822,7 @@ async function decideAckGuard(payload, env, vars) {
   if (!msgs || !msgs.length) return { next_edge: "responder", reason: "sin_historial" };
   const dir = (m) => m?.kapso?.direction || m?.direction;
   const lastIn = [...msgs].reverse().find((m) => dir(m) === "inbound");
+  if (lastIn && presentationJustAnswered(msgs, lastIn, vars)) return { next_edge: "callar", reason: "ya_respondido_por_la_presentacion" };
   if (!lastIn || !isClosingAck(lastIn)) return { next_edge: "responder" };
   const ts = Number(lastIn.timestamp || 0);
   const prevOut = [...msgs].reverse().find((m) => dir(m) === "outbound" && Number(m.timestamp || 0) <= ts);
@@ -848,6 +882,14 @@ async function routeFollowup(payload, env) {
         }
         return json({ next_edge: origin });
       } catch { return json({ next_edge: "anuncio" }); }
+    }
+    // Primer turno sin modelo: el nodo anterior ("auto-present", funcion presentar-producto) dejo su resultado en
+    // vars.auto_present. Si la presentacion salio completa, el flujo va directo a los recordatorios; si no (no aplicaba
+    // o fallo), el agente atiende como siempre.
+    if (edges.includes("presentado") && edges.includes("agente")) {
+      const out = isPlainObject(vars.auto_present) ? vars.auto_present : {};
+      const done = out.ok === true && out.auto === true && out.dryRun !== true;
+      return json({ next_edge: done ? "presentado" : "agente", reason: done ? "presentacion_sin_modelo" : String(out.reason || "sin_resultado") });
     }
     if (edges.includes("responder") && edges.includes("callar")) {
       try { return json(await decideAckGuard(payload, env, vars)); } catch (error) { return json({ next_edge: "responder", error: String(error && error.message || error) }); }
@@ -1692,6 +1734,8 @@ globalThis.__aurelaCheckCoverage = {
   registerCart,
   maybeSweepCarts,
   cartReminderText,
+  presentationJustAnswered,
+  isPriceOnlyMessage,
   shortProductName,
   turnLeftUnanswered,
   lastUnansweredInbound,

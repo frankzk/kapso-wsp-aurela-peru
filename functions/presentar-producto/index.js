@@ -40,6 +40,13 @@ async function handleRequest(request, env = globalThis) {
   try { payload = await request.json(); } catch { payload = {}; }
   const input = isObj(payload.input) ? { ...payload, ...payload.input } : payload;
   try {
+    if (isObj(payload.autoAdmin)) return json(await autoAdmin(payload.autoAdmin, env));
+    // El nodo "auto-present" del flujo llama a esta funcion sin "input" (el agente siempre manda input con el handle).
+    const nodeCall = !isObj(payload.input) && Array.isArray(payload.flow_events) && !input.handle;
+    if (nodeCall || input.primerTurno === true) {
+      try { return json(await primerTurno(input, payload, env)); }
+      catch (error) { return json({ ok: false, auto: true, reason: "error", sent: [], error: String(error && error.message || error) }); }
+    }
     return json(await presentar(input, payload, env));
   } catch (error) {
     return json({ ok: false, reason: "error", sent: [], error: String(error && error.message || error) });
@@ -111,6 +118,229 @@ async function presentar(input, payload, env) {
       + (recipient.to ? "" : " " + PEDIR_CELULAR),
     ...(recipient.to ? {} : { contactoSinNumero: true }),
   };
+}
+
+// ----- Primer turno sin modelo (30-11-2026) -----
+// El 79% del gasto en IA era el primer turno: el cliente llega de un anuncio con el texto predeterminado, el agente
+// busca el producto y llama a esta misma funcion (3-4 llamadas al modelo para un paso que no decide nada). Ahora un
+// nodo del flujo ("auto-present", antes del agente) llama aqui directo: si el caso es el tipico, la presentacion sale
+// sin modelo y el flujo sigue a los recordatorios; si no, responde ok=false y el agente atiende como siempre.
+// Aplica SOLO si se cumple todo:
+//   - la conversacion no tiene ningun mensaje nuestro todavia (primer contacto);
+//   - el cliente escribio 1 a 3 mensajes de texto y el clic del anuncio (referral.source_id) esta entre ellos;
+//   - ese anuncio ya esta enlazado a un producto (KV ctwa:<source_id>, el mismo mapa que usa shopify-product-lookup);
+//   - lo que escribio es solo la apertura ("hola, quiero informacion / precio / tallas del <producto>"): cualquier
+//     palabra fuera de eso (una ciudad, una pregunta, una cantidad) lo manda al agente;
+//   - el producto existe y tiene stock.
+// Interruptor en KV: primer_turno_auto = "off" | porcentaje 0-100 de conversaciones (sin valor = 0, apagado).
+// Se cambia sin desplegar: invoke con { autoAdmin: { pct: 20, KAPSO_API_KEY: "<la clave>" } }.
+const AUTO_SWITCH_KEY = "primer_turno_auto";
+const AUTO_WORDS_KEY = "primer_turno_palabras";
+const AUTO_MAX_WORDS = 25;
+const AUTO_MAX_INBOUND = 3;
+const AUTO_MAX_AGE_S = 15 * 60;
+const AUTO_BUDGET_MS = 21000; // el nodo del flujo corta a los 30 s y tumba la conversacion: se termina mucho antes
+const AUTO_FETCH_MS = 9000;
+const OPENING_WORDS = new Set(("hola holaa holaaa ola alo buenas buenos buen dia dias tarde tardes noche noches quiero quisiera deseo "
+  + "necesito me gustaria conseguir obtener saber conocer mas informacion info inf sobre el la los las del de y e o su sus "
+  + "precio precios costo costos cuanto cuesta cuestan vale valen sale salen esta estan es son cual cuales que tiene tienen "
+  + "promociones promocion promos promo oferta ofertas tallas talla colores color disponibles "
+  + "disponible por favor porfa porfavor porfis xfa xf x fa esto este esta ese esa producto productos interesa interesado "
+  + "interesada gracias un una lo en para con amiga amigo srta senorita pack set kit par pares unidad "
+  + "unidades moldeador moldeadores reductor reductores original nuevo nueva").split(" "));
+
+function plainWords(text) {
+  return String(text || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter(Boolean);
+}
+
+function stemWord(w) {
+  return w.length > 4 ? w.replace(/(es|s)$/, "") : w;
+}
+
+// true si el mensaje es solo una apertura: todas sus palabras son genericas o nombran al producto / al anuncio.
+function isOpeningMessage(text, productText = "", extraWords = "") {
+  const words = plainWords(text);
+  if (!words.length || words.length > AUTO_MAX_WORDS) return false;
+  const allowed = new Set([...OPENING_WORDS].map(stemWord));
+  for (const w of plainWords(`${productText} ${extraWords}`)) allowed.add(stemWord(w));
+  return words.every((w) => allowed.has(stemWord(w)));
+}
+
+function bucketOf(id) {
+  let h = 2166136261;
+  for (const ch of String(id || "")) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; }
+  return h % 100;
+}
+
+async function autoPct(env) {
+  let raw = "";
+  try { raw = env?.KV ? String((await env.KV.get(AUTO_SWITCH_KEY)) || "") : ""; } catch { raw = ""; }
+  const n = Number(raw.trim());
+  if (!raw.trim() || !Number.isFinite(n)) return 0; // "off", vacio o cualquier texto: apagado
+  return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+async function autoAdmin(cfg, env) {
+  if (!env?.KV) return { ok: false, reason: "no_kv" };
+  const key = await getEnv(env, "KAPSO_API_KEY");
+  const authed = Boolean(key) && cfg.KAPSO_API_KEY === key;
+  const changed = [];
+  if (cfg.pct !== undefined || cfg.words !== undefined) {
+    if (!authed) return { ok: false, reason: "no_autorizado" };
+    if (cfg.pct !== undefined) { await env.KV.put(AUTO_SWITCH_KEY, String(cfg.pct)); changed.push(AUTO_SWITCH_KEY); }
+    if (cfg.words !== undefined) { await env.KV.put(AUTO_WORDS_KEY, String(cfg.words)); changed.push(AUTO_WORDS_KEY); }
+  }
+  let words = "";
+  try { words = String((await env.KV.get(AUTO_WORDS_KEY)) || ""); } catch { words = ""; }
+  return { ok: true, pct: await autoPct(env), words, changed };
+}
+
+function referralOf(m) {
+  const r = m?.referral || m?.kapso?.referral;
+  return r && r.source_id ? r : null;
+}
+
+function inboundText(m) {
+  return String(m?.text?.body || m?.kapso?.content || "");
+}
+
+// Revisa el historial: { ok, reason, sourceId, referral, texts }.
+function autoEligibility(history, nowS = Date.now() / 1000) {
+  const msgs = (history || []).slice().sort((a, b) => Number(a.timestamp || 0) - Number(b.timestamp || 0));
+  if (msgs.some((m) => dir(m) === "outbound")) return { ok: false, reason: "ya_hay_respuesta" };
+  const ins = msgs.filter((m) => dir(m) === "inbound" && m.type !== "reaction");
+  if (!ins.length) return { ok: false, reason: "sin_mensajes" };
+  if (ins.length > AUTO_MAX_INBOUND) return { ok: false, reason: "muchos_mensajes" };
+  if (ins.some((m) => m.type !== "text")) return { ok: false, reason: "no_es_texto" };
+  if (nowS - Number(ins[ins.length - 1].timestamp || 0) > AUTO_MAX_AGE_S) return { ok: false, reason: "mensaje_viejo" };
+  const referral = ins.map(referralOf).find(Boolean);
+  if (!referral) return { ok: false, reason: "sin_anuncio" };
+  return { ok: true, sourceId: String(referral.source_id), referral, texts: ins.map(inboundText) };
+}
+
+async function fetchWithTimeout(url, init, ms = AUTO_FETCH_MS) {
+  if (typeof AbortController !== "function") return fetch(url, init);
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), ms);
+  try { return await fetch(url, { ...(init || {}), signal: ac.signal }); } finally { clearTimeout(timer); }
+}
+
+async function primerTurno(input, payload, env) {
+  const started = Date.now();
+  const no = (reason, extra = {}) => ({ ok: false, auto: true, reason, sent: [], ...extra });
+  const dry = Boolean(input.dryRun || input.dry_run);
+  const ctx = isObj(payload.execution_context) ? payload.execution_context : {};
+  const c = isObj(ctx.context) ? ctx.context : {};
+  const sys = isObj(ctx.system) ? ctx.system : {};
+  const conversationId = input.conversationId || input.conversation_id || c.conversation_id || payload.whatsapp_context?.conversation?.id || "";
+  const phoneNumberId = input.phoneNumberId || input.phone_number_id || c.phone_number_id || sys.whatsapp_config?.phone_number_id || DEFAULT_PHONE_NUMBER_ID;
+  if (!conversationId) return no("sin_conversacion");
+
+  const pct = await autoPct(env);
+  const bucket = bucketOf(conversationId);
+  if (!dry && (pct <= 0 || bucket >= pct)) return no(pct <= 0 ? "apagado" : "fuera_del_porcentaje", { bucket });
+
+  const apiKey = await getEnv(env, "KAPSO_API_KEY");
+  const apiBase = (await getEnv(env, "KAPSO_API_BASE")) || "https://api.kapso.ai";
+  if (!apiKey) return no("missing_kapso_key");
+  const kapso = { apiKey, apiBase, phoneNumberId };
+  let history = await conversationMessages(kapso, conversationId);
+  if (!history) return no("sin_historial");
+  // Simulacro sobre conversaciones ya atendidas (solo con dryRun): mira la conversacion como estaba antes de
+  // nuestro primer mensaje, para comparar lo que habria hecho con lo que hizo el agente.
+  const shadow = dry && input.shadow === true;
+  if (shadow) {
+    const ts = (m) => Number(m.timestamp || 0);
+    const leadTs = Math.max(0, ...history.filter((m) => dir(m) === "inbound" && referralOf(m)).map(ts));
+    const firstOut = Math.min(...history.filter((m) => dir(m) === "outbound" && ts(m) >= leadTs).map(ts), Infinity);
+    history = history.filter((m) => ts(m) < firstOut); // lo anterior al clic se conserva: un cliente que vuelve va al agente
+  }
+  const lastTs = Math.max(0, ...history.map((m) => Number(m.timestamp || 0)));
+  const elig = autoEligibility(history, shadow ? lastTs : undefined);
+  if (!elig.ok) return no(elig.reason, { bucket });
+
+  let handle = "";
+  try { handle = env?.KV ? String((await env.KV.get(`ctwa:${elig.sourceId}`)) || "") : ""; } catch { handle = ""; }
+  handle = handleFrom(handle);
+  if (!handle) return no("anuncio_sin_enlazar", { sourceId: elig.sourceId, bucket });
+
+  const storeUrl = String((await getEnv(env, "STORE_PUBLIC_URL")) || STORE_URL_DEFAULT).replace(/\/+$/, "");
+  let product = null;
+  try {
+    const res = await fetchWithTimeout(`${storeUrl}/products/${encodeURIComponent(handle)}.js`, { headers: { Accept: "application/json", "User-Agent": "Aurela-Kapso-Bot/1.0" } });
+    if (!res.ok) return no("product_not_found", { handle, sourceId: elig.sourceId, bucket });
+    product = await res.json();
+  } catch { return no("tienda_no_responde", { handle, bucket }); }
+  const variants = Array.isArray(product.variants) ? product.variants : [];
+  if (!variants.some((v) => v.available)) return no("out_of_stock", { handle, sourceId: elig.sourceId, bucket });
+
+  let extraWords = "";
+  try { extraWords = env?.KV ? String((await env.KV.get(AUTO_WORDS_KEY)) || "") : ""; } catch { extraWords = ""; }
+  const productText = `${product.title || ""} ${String(product.handle || handle).replace(/-/g, " ")} ${elig.referral.headline || ""} ${elig.referral.body || ""}`;
+  const offTopic = elig.texts.find((t) => !isOpeningMessage(t, productText, extraWords));
+  if (offTopic !== undefined) return no("mensaje_con_contenido", { handle, bucket, texto: offTopic.slice(0, 120) });
+
+  const recipient = recipientFrom(input, c, history);
+  if (!recipient) return no("missing_recipient", { handle, bucket });
+
+  const copy = buildCopy(product, { firstContact: true });
+  const media = productMedia(product);
+  const plan = planAnuncio(copy, media);
+  const followupHint = `te quedó pendiente el *${copy.shortTitle}* — recuerda que en la mayoría de zonas pagas al recibir y el envío es gratis 🙌`;
+  const realHandle = product.handle || handle;
+  if (dry) {
+    return { ok: true, auto: true, dryRun: true, bucket, pct, handle: realHandle, title: product.title, sourceId: elig.sourceId, plan: plan.map((p) => p.kind), texts: elig.texts };
+  }
+
+  // Un reintento del nodo no debe repetir la presentacion.
+  const lockKey = `auto_pres:${conversationId}`;
+  if (env?.KV) {
+    let taken = null;
+    try { taken = await env.KV.get(lockKey); } catch { taken = null; }
+    if (taken) return { ok: true, auto: true, duplicate: true, sent: [], handle: realHandle };
+    try { await env.KV.put(lockKey, String(Date.now()), { expirationTtl: 3600 }); } catch { /* KV opcional */ }
+  }
+
+  const sent = [];
+  const skipped = [];
+  let failure = "";
+  for (const [i, step] of plan.entries()) {
+    if (Date.now() - started > AUTO_BUDGET_MS) { failure = "sin_tiempo"; break; }
+    if (i > 0) await new Promise((resolve) => setTimeout(resolve, SEND_GAP_MS));
+    let r;
+    try { r = await sendMessage(kapso, recipient, step, AUTO_FETCH_MS); } catch (error) { r = { ok: false, error: String(error && error.message || error) }; }
+    if (r.ok) { sent.push(step.kind); continue; }
+    // Una foto o un video que falla no frena el resto: el precio y las promos son lo que importa.
+    if (step.type === "image" || step.type === "video") { skipped.push(step.kind); continue; }
+    failure = `send_failed:${step.kind}`;
+    break;
+  }
+
+  const hasPrice = sent.includes("precio");
+  const hasPromos = sent.includes("promos");
+  if (hasPrice || hasPromos) {
+    if (env?.KV) {
+      const lp = { handle: realHandle, title: product.title, images: media.images.slice(0, 6), video: media.video || null, at: Date.now() };
+      try { await env.KV.put(`last_product:${conversationId}`, JSON.stringify(lp), { expirationTtl: KV_TTL_S }); } catch { /* KV opcional */ }
+      try { await env.KV.put(`fu_media_idx:${conversationId}`, "0", { expirationTtl: KV_TTL_S }); } catch { /* KV opcional */ }
+      try { await env.KV.put(`origen:${conversationId}`, "anuncio", { expirationTtl: KV_TTL_S }); } catch { /* KV opcional */ }
+    }
+  }
+  const complete = hasPrice && hasPromos;
+  const sinNumero = recipient.to ? "" : " " + PEDIR_CELULAR;
+  const nota = complete
+    ? `SI: el sistema ya le envio al cliente la presentacion completa de *${product.title}* (handle ${realHandle}; precio S/ ${fmt(money(product.price))}), con sus promos 3x2 y 5x3 y los botones Lima/Provincia. Quedo pendiente la pregunta "¿eres de Lima o de Provincia?".${sinNumero}`
+    : (sent.length
+      ? `PARCIAL: de la presentacion de *${product.title}* (handle ${realHandle}) el sistema solo logro enviar: ${sent.join(", ")}. Completa lo que falta (seccion 4) sin repetir lo ya enviado.${sinNumero}`
+      : "");
+  const out = {
+    auto: true, sent, skipped, handle: realHandle, sourceId: elig.sourceId, bucket, ms: Date.now() - started,
+    ...(recipient.to ? {} : { contactoSinNumero: true }),
+  };
+  if (!complete) {
+    return { ok: false, reason: failure || "incompleta", ...out, ...(nota ? { vars: { presentacion_auto: nota } } : {}) };
+  }
+  return { ok: true, ...out, followupHint, vars: { followup_hint: followupHint, presentacion_auto: nota } };
 }
 
 // ----- Texto -----
@@ -251,7 +481,7 @@ function mediaLink(url) {
   try { return encodeURI(decodeURI(s)); } catch { return encodeURI(s); }
 }
 
-async function sendMessage(kapso, recipient, step) {
+async function sendMessage(kapso, recipient, step, timeoutMs = 0) {
   const msg = { messaging_product: "whatsapp", ...recipient };
   if (step.type === "text") Object.assign(msg, { type: "text", text: { preview_url: false, body: step.text } });
   else if (step.type === "image") Object.assign(msg, { type: "image", image: { link: mediaLink(step.link), ...(step.caption ? { caption: step.caption } : {}) } });
@@ -268,7 +498,8 @@ async function sendMessage(kapso, recipient, step) {
     });
   }
   const url = `${kapso.apiBase}/meta/whatsapp/${API_VERSION}/${encodeURIComponent(kapso.phoneNumberId)}/messages`;
-  const r = await fetch(url, { method: "POST", headers: { "X-API-Key": kapso.apiKey, "Content-Type": "application/json" }, body: JSON.stringify(msg) });
+  const init = { method: "POST", headers: { "X-API-Key": kapso.apiKey, "Content-Type": "application/json" }, body: JSON.stringify(msg) };
+  const r = timeoutMs > 0 ? await fetchWithTimeout(url, init, timeoutMs) : await fetch(url, init);
   const data = await r.json().catch(() => ({}));
   if (!r.ok || !data?.messages?.[0]?.id) return { ok: false, error: JSON.stringify(data?.error || data).slice(0, 300) };
   return { ok: true, id: data.messages[0].id };
@@ -351,4 +582,5 @@ function json(body, status = 200) {
 }
 
 globalThis.__aurelaPresentarProducto = {
-  filterImagesByStock, handleRequest, buildCopy, productMedia, planAnuncio, planOrganico, handleFrom, recipientFrom };
+  filterImagesByStock, handleRequest, buildCopy, productMedia, planAnuncio, planOrganico, handleFrom, recipientFrom,
+  isOpeningMessage, autoEligibility, bucketOf, primerTurno };

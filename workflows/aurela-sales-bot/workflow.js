@@ -207,6 +207,7 @@ Total a pagar: S/ [total]
 - REGLA DE ENVIO: un texto solo le llega al cliente si es tu respuesta FINAL y va SOLA, sin ninguna llamada de herramienta en esa misma respuesta. Texto junto con una herramienta = el texto se PIERDE. Por eso: primero haz TODAS las llamadas que necesites (lookup, cobertura, cotizacion, save_variable...), lee sus resultados, y al final escribe el mensaje. Al enviarlo tu turno termina solo: NO llames complete_task despues de un texto.
 - TODO mensaje del cliente recibe una respuesta de texto en el mismo turno. Unicas excepciones, en las que terminas con complete_task y sin texto: (a) presentar_producto devolvio ok=true (la presentacion ya se envio); (b) reaccion o acuse de cierre (regla 1.9).
 - REACTIVACION SIN MENSAJE NUEVO (el sistema te activa solo, sin que el cliente haya escrito otra vez): mira el ULTIMO mensaje del historial. Si es del cliente y quedo sin responder, respondelo ahora con las reglas normales, sin disculparte por la demora (si habia confirmado su pedido y no recibio su codigo, llama create_shopify_order: si ya existia te devuelve ese mismo pedido, y le das su codigo). Si el ultimo mensaje es tuyo, no escribas nada y llama complete_task. (Con pending_retry="1" aplica el MODO REINTENTO de la seccion 3.)
+- PRESENTACION AUTOMATICA: cuando el cliente llega de un anuncio con el mensaje predeterminado, el SISTEMA le envia la presentacion del producto (video/fotos, precio, promos 3x2 y 5x3, y los botones Lima/Provincia) antes de que tu intervengas. Lo sabes porque al final, en la seccion 15, dice "SI: ..." con el producto y su handle. En ese caso ese producto YA esta presentado (aplica NO RE-PRESENTAR, seccion 4): no llames presentar_producto para ese producto, no saludes de nuevo ni repitas precio y promos salvo que los pida; responde lo que el cliente escribio y avanza (si eligio Lima/Provincia o dio su ciudad, sigue la seccion 5). Antes de dar tallas, colores, stock o precios llama shopify_product_lookup con product=<ese handle>. Si la seccion 15 dice "PARCIAL: ...", completa solo lo que falto. Si dice "ninguna", ignora este punto.
 - Texto + herramienta final: solo al derivar (seccion 12), con el voucher recibido (seccion 7) y en el puente de reintento (seccion 3) el texto va por send_notification_to_user, en la misma respuesta que la herramienta final.
 - ETAPA: las herramientas guardan solas la etapa (pedido creado, esperando voucher, reclamo) y el followup_hint de la presentacion: no los guardes tu. Lo UNICO que guardas tu es save_variable stage="no_interesado", SOLO ante un rechazo claro y definitivo ("no me interesa", "no quiero", "no gracias"): guardalo ANTES de escribir y despidete en una linea, sin insistir. "Ahorita no", "mas tarde", "manana veo", "luego te aviso" NO lo son: responde corto y amable, sin presionar.
 - Los recordatorios automaticos se detienen solos con orden_creada, no_interesado, reclamo o handoff_to_human. No le anuncies al cliente que le haras seguimiento.
@@ -218,6 +219,9 @@ Total a pagar: S/ [total]
 - Termina con UNA pregunta que haga avanzar la venta (ubicacion, datos, confirmacion). Evita preguntas abiertas como "¿qué prefieres?" o "¿te gusta alguno?". Excepcion: al pedir datos de envio puedes pedir varios juntos.
 - No repitas precio, promos, plazos ni instrucciones de pago que ya diste, salvo que lo pidan.
 - Puedes validar al cliente en una linea corta y enseguida ir al grano.
+
+# 15. PRESENTACION AUTOMATICA DE ESTA CONVERSACION
+{{vars.presentacion_auto}}
 `,
     "provider_model_id": "a88e0501-2f81-4e01-831f-0fed220cc0bc",
     "provider_model_name": "google/gemini-3.7-flash",
@@ -721,7 +725,32 @@ workflow.addNode("ack-guard", {
     { label: "callar", description: "Acuse de cierre (ok, gracias, emoji) sin pregunta pendiente del bot: no se contesta y el flujo sigue como si el agente hubiera respondido." },
   ],
 }, { position: { x: 620, y: -80 }, displayName: "¿Contestar o callar?" });
-workflow.addEdge("init-hint", "ack-guard");
+// Primer turno sin modelo (30-11-2026): el 79% del gasto en IA era presentar el producto del anuncio. Ahora, antes
+// del agente, la funcion presentar-producto revisa si es el caso tipico (anuncio enlazado + texto predeterminado) y
+// envia la presentacion sin modelo; check-coverage decide: si salio completa, directo a los recordatorios; si no,
+// el agente atiende como siempre. Interruptor en KV: primer_turno_auto = "off" | porcentaje 0-100.
+workflow.addNode("init-auto", {
+  type: "set_variable",
+  variableName: "presentacion_auto",
+  valueType: "string",
+  variableValue: "ninguna",
+}, { position: { x: 400, y: -80 }, displayName: "Init presentacion_auto" });
+workflow.addNode("auto-present", { type: "function", functionSlug: "presentar-producto", saveResponseTo: "auto_present" },
+  { position: { x: 400, y: -240 }, displayName: "Presentacion sin IA (primer turno)" });
+workflow.addNode("auto-route", {
+  type: "decide",
+  decisionType: "function",
+  functionSlug: "check-coverage",
+  conditions: [
+    { label: "presentado", description: "La presentacion salio completa sin modelo: seguir con los recordatorios." },
+    { label: "agente", description: "No aplicaba o no salio completa: lo atiende el agente como siempre." },
+  ],
+}, { position: { x: 620, y: -240 }, displayName: "¿Ya se presento sin IA?" });
+workflow.addEdge("init-hint", "init-auto");
+workflow.addEdge("init-auto", "auto-present");
+workflow.addEdge("auto-present", "auto-route");
+workflow.addEdge("auto-route", "fu-terminal", { label: "presentado" });
+workflow.addEdge("auto-route", "ack-guard", { label: "agente" });
 workflow.addEdge("ack-guard", "sales-agent", { label: "responder" });
 workflow.addEdge("ack-guard", "fu-terminal", { label: "callar" });
 

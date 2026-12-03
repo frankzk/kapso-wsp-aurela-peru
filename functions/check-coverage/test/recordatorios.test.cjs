@@ -107,7 +107,7 @@ const sweep = (e) => api.maybeSweepCarts(e, { force: true });
     assert.strictEqual(sw.sent, 2, JSON.stringify(sw) + JSON.stringify(await index(e)));
     const m1 = sentMsgs.find((m) => /AirClip/.test(m.text.body));
     assert.strictEqual(m1.to, "51987654321");
-    assert.match(m1.text.body, /Tu pedido de \*AirClip 360™\* quedó a un paso[\s\S]*pago al recibir/);
+    assert.match(m1.text.body, /Tu \*AirClip 360™\* quedó a un paso[\s\S]*pago al recibir/); assert.ok(!/pedido/i.test(m1.text.body), "sin la palabra pedido");
     assert.ok(sentMsgs.some((m) => /encaminado/.test(m.text.body) && !/pago al recibir/.test(m.text.body)), "agencia: sin 'pago al recibir'");
     idx = await index(e);
     assert.strictEqual(idx.find((x) => x.c === "m1").n, 1);
@@ -150,6 +150,13 @@ const sweep = (e) => api.maybeSweepCarts(e, { force: true });
   assert.strictEqual(api.shortProductName("Bóxer Confort"), "Bóxer Confort");
   assert.strictEqual(api.shortProductName("Fat‑Burn Shorts Reductores de Alta Compresión para Mujer"), "Fat‑Burn Shorts Reductores");
   assert.strictEqual(api.shortProductName("Bividi Camiseta de Alta Compresión"), "Bividi Camiseta de Alta Compresión");
+
+  // Despedidas con muletilla al inicio ("A ok gracias", 03-12-2026).
+  const g = (t) => api.isGoodbye({ type: "text", text: { body: t } });
+  for (const t of ["A ok gracias", "Ah ok gracias", "a gracias", "Ok gracias", "gracias"]) assert.ok(g(t), t);
+  for (const t of ["a ok", "a ver gracias que precio tiene?", "ah ok y cuanto cuesta"]) assert.ok(!g(t), t);
+  assert.ok(!/pedido/i.test(api.cartReminderText(1, "c", "AirClip 360™")) && /tu \*AirClip 360™\*/.test(api.cartReminderText(1, "c", "AirClip 360™")));
+  assert.match(api.cartReminderText(0, "c", ""), /^Hola 👋 Lo que estabas viendo quedó a un paso/);
 
   // Compuerta de 5 minutos y apagado de emergencia.
   e = env(); await coverage("g1", e);

@@ -515,7 +515,7 @@ const FAREWELL_ACKS = new Set([
   "igualmente", "de nada", "bendiciones", "saludos", "buenas noches", "chau", "chao", "hasta luego", "nos vemos",
   "cuidese", "cuidate", "que tenga buen dia", "buen dia igualmente",
 ]);
-const THANKS_RE = /^(muchas |mil |muchisimas |ok |oka |okey |ya |listo |bueno |esta bien |bien |perfecto |vale )?gracias( (amiga|amigo|senorita|srta|joven|linda|bendiciones|igualmente|saludos|por la informacion|por la info|por la oferta|por todo|por su atencion|por tu atencion|muy amable|ok|listo))*$/;
+const THANKS_RE = /^(?:(?:a|ah|aa|aah|oh|ahh) )?(muchas |mil |muchisimas |ok |oka |okey |ya |listo |bueno |esta bien |bien |perfecto |vale )?gracias( (amiga|amigo|senorita|srta|joven|linda|bendiciones|igualmente|saludos|por la informacion|por la info|por la oferta|por todo|por su atencion|por tu atencion|muy amable|ok|listo))*$/;
 const POSTPONE_RE = /\b(proxima semana|otro dia|otra oportunidad|otra ocasion|otro momento|mas adelante|(mas tarde|luego|despues) (te |le |les )?(aviso|escribo|confirmo|hablo|llamo)|sera para la proxima|para la proxima|(te|le|les|yo) aviso|me estare comunicando|yo me comunico|me comunico con|yo (te|le|les) escribo|lo voy a pensar|lo pensare|voy a pensarlo|a fin de mes|fin de mes|la quincena|cuando cobre|cuando me paguen)\b/;
 
 function isGoodbye(m) {
@@ -585,13 +585,15 @@ function shortProductName(title, max = 34) {
 }
 
 function cartReminderText(n, mode, product) {
-  const de = product ? ` de *${product}*` : "";
+  // Sin la palabra "pedido": quien no confirmo nada respondia "no he pedido" (03-12-2026).
+  const tu = product ? `Tu *${product}*` : "Lo que estabas viendo";
+  const tuMin = product ? `tu *${product}*` : "lo que estabas viendo";
   if (n === 0) {
     return mode === "a"
-      ? `Hola 👋 Tu pedido${de} quedó a un paso 🙌 ¿Lo terminamos? Respóndeme por aquí y lo dejo encaminado.`
-      : `Hola 👋 Tu pedido${de} quedó a un paso 🙌 ¿Lo terminamos? Respóndeme por aquí y lo dejo listo con *pago al recibir*.`;
+      ? `Hola 👋 ${tu} quedó a un paso 🙌 ¿Lo terminamos? Respóndeme por aquí y lo dejo encaminado.`
+      : `Hola 👋 ${tu} quedó a un paso 🙌 ¿Lo terminamos? Respóndeme por aquí y lo dejo listo con *pago al recibir*.`;
   }
-  return `Sigo por aquí 😊 Si gustas, dejamos listo tu pedido${de} hoy mismo: me respondes por aquí y lo terminamos en un minuto.`;
+  return `Sigo por aquí 😊 Si gustas, te dejo listo ${tuMin} hoy mismo: me respondes por aquí y lo terminamos en un minuto.`;
 }
 
 // Un paso del barrido para una conversacion. Devuelve { remove: true } o la entrada actualizada.

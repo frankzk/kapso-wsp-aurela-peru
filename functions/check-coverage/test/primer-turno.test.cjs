@@ -55,5 +55,13 @@ const AUTO = { presentacion_auto: "SI: el sistema ya le envio al cliente la pres
   MSGS = [inb("hola", 100), out("Tu pedido quedó registrado.", 50), inb("gracias", 2)];
   assert.strictEqual((await decide(G, {})).next_edge, "callar");
 
+  // Prueba escalera corta: la decision fu-cut corta a la mitad y deja seguir a la otra mitad.
+  const E2 = ["escalera_larga", "escalera_corta"];
+  const convs = Array.from({ length: 200 }, (_, i) => `q${i}`);
+  const b = convs.find((c) => api.experimentBucket(`${c}:escalera`) < 50); const a = convs.find((c) => api.experimentBucket(`${c}:escalera`) >= 50);
+  const cut = async (conv, pct) => { const e = env(); if (pct !== undefined) await e.KV.put("prueba_escalera_corta", pct);
+    return (await api.handleRequest(new Request("https://x/", { method: "POST", body: JSON.stringify({ available_edges: E2, execution_context: { vars: {}, context: { conversation_id: conv } } }) }), e)).json(); };
+  assert.strictEqual((await cut(b, "50")).next_edge, "escalera_corta"); assert.strictEqual((await cut(a, "50")).next_edge, "escalera_larga");
+  assert.strictEqual((await cut(b)).next_edge, "escalera_larga", "sin interruptor: escalera normal"); assert.strictEqual((await cut(b, "off")).next_edge, "escalera_larga");
   console.log("OK: primer turno sin modelo (flujo)");
 })().catch((err) => { console.error("FALLO:", err && err.stack || err); process.exit(1); });

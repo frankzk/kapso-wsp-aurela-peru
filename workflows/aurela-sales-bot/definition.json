@@ -187,11 +187,6 @@
     },
     {
       "label": "next",
-      "source": "fu-m4",
-      "target": "fu-w5"
-    },
-    {
-      "label": "next",
       "source": "fu-w5",
       "target": "fu-wr5"
     },
@@ -314,6 +309,21 @@
       "label": "agente",
       "source": "auto-route",
       "target": "ack-guard"
+    },
+    {
+      "label": "next",
+      "source": "fu-m4",
+      "target": "fu-cut"
+    },
+    {
+      "label": "escalera_larga",
+      "source": "fu-cut",
+      "target": "fu-w5"
+    },
+    {
+      "label": "escalera_corta",
+      "source": "fu-cut",
+      "target": "fu-lost"
     }
   ],
   "nodes": [
@@ -1720,6 +1730,32 @@
             {
               "label": "agente",
               "description": "No aplicaba o no salio completa: lo atiende el agente como siempre."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "fu-cut",
+      "type": "flow-node",
+      "position": {
+        "x": 2280,
+        "y": 800
+      },
+      "data": {
+        "node_type": "decide",
+        "display_name": "¿Escalera corta? (prueba)",
+        "config": {
+          "decision_type": "function",
+          "function_slug": "check-coverage",
+          "conditions": [
+            {
+              "label": "escalera_larga",
+              "description": "Variante de siempre: siguen los recordatorios 5 y 6."
+            },
+            {
+              "label": "escalera_corta",
+              "description": "Prueba escalera corta: termina despues del recordatorio 4."
             }
           ]
         }

@@ -81,7 +81,8 @@ async function presentar(input, payload, env) {
 
   const copy = buildCopy(product, { firstContact });
   const media = productMedia(product);
-  const plan = origen === "organico" ? planOrganico(copy, media) : planAnuncio(copy, media);
+  const compacta = origen !== "organico" && await inExperiment(env, COMPACT_KEY, conversationId, "compacta");
+  const plan = origen === "organico" ? planOrganico(copy, media) : (compacta ? planAnuncioCompacto : planAnuncio)(copy, media);
 
   if (input.dryRun || input.dry_run) {
     return { ok: true, dryRun: true, origen, firstContact, recipient: recipient.to ? "telefono" : "usuario", ...(recipient.to ? {} : { contactoSinNumero: true }), plan, followupHint: `te quedó pendiente el *${copy.shortTitle}*` };
@@ -92,14 +93,9 @@ async function presentar(input, payload, env) {
     // Pausa corta entre mensajes: enviados de corrido, WhatsApp a veces los entrega desordenados (botones antes que
     // la ultima foto).
     if (i > 0) await new Promise((resolve) => setTimeout(resolve, SEND_GAP_MS));
-    let r = await sendMessage(kapso, recipient, step);
-    if (!r.ok && step.fallbackText) {
-      // El video no se pudo enviar: el precio sale igual, como texto.
-      r = await sendMessage(kapso, recipient, { kind: "precio", type: "text", text: step.fallbackText });
-      if (r.ok) { sent.push("precio"); continue; }
-    }
+    const r = await sendStep(kapso, recipient, step);
     if (!r.ok) return { ok: false, reason: "send_failed", step: step.kind, error: r.error, sent, origen };
-    sent.push(step.kind);
+    sent.push(...r.kinds);
   }
 
   if (env?.KV && conversationId) {
@@ -113,6 +109,7 @@ async function presentar(input, payload, env) {
   return {
     ok: true,
     origen,
+    presentacion: compacta ? "compacta" : "normal",
     sent,
     product: { handle: product.handle || handle, title: product.title, price: money(product.price), compareAt: product.compare_at_price ? money(product.compare_at_price) : null, options: copy.options },
     followupHint,
@@ -140,6 +137,10 @@ async function presentar(input, payload, env) {
 // Interruptor en KV: primer_turno_auto = "off" | porcentaje 0-100 de conversaciones (sin valor = 0, apagado).
 // Se cambia sin desplegar: invoke con { autoAdmin: { pct: 20, KAPSO_API_KEY: "<la clave>" } }.
 const AUTO_SWITCH_KEY = "primer_turno_auto";
+// Pruebas A/B de mensajes (07-12-2026): porcentaje 0-100 de conversaciones en la variante nueva; "off" o vacio = 0.
+// Cada prueba sortea con su propia sal, asi los grupos de una no coinciden con los de la otra.
+const COMPACT_KEY = "prueba_presentacion_compacta";  // presentacion con menos mensajes (mismo contenido)
+const LADDER_KEY = "prueba_escalera_corta";           // recordatorios sin fotos y escalera de 4 pasos (lo leen check-coverage y foto-seguimiento)
 const AUTO_WORDS_KEY = "primer_turno_palabras";
 const AUTO_MAX_WORDS = 25;
 const AUTO_MAX_INBOUND = 3;
@@ -177,12 +178,18 @@ function bucketOf(id) {
   return h % 100;
 }
 
-async function autoPct(env) {
+async function autoPct(env, key = AUTO_SWITCH_KEY) {
   let raw = "";
-  try { raw = env?.KV ? String((await env.KV.get(AUTO_SWITCH_KEY)) || "") : ""; } catch { raw = ""; }
+  try { raw = env?.KV ? String((await env.KV.get(key)) || "") : ""; } catch { raw = ""; }
   const n = Number(raw.trim());
   if (!raw.trim() || !Number.isFinite(n)) return 0; // "off", vacio o cualquier texto: apagado
   return Math.max(0, Math.min(100, Math.round(n)));
+}
+
+async function inExperiment(env, key, conversationId, salt) {
+  if (!conversationId) return false;
+  const pct = await autoPct(env, key);
+  return pct > 0 && bucketOf(`${conversationId}:${salt}`) < pct;
 }
 
 async function autoAdmin(cfg, env) {
@@ -190,14 +197,16 @@ async function autoAdmin(cfg, env) {
   const key = await getEnv(env, "KAPSO_API_KEY");
   const authed = Boolean(key) && cfg.KAPSO_API_KEY === key;
   const changed = [];
-  if (cfg.pct !== undefined || cfg.words !== undefined) {
+  if (cfg.pct !== undefined || cfg.words !== undefined || cfg.compacta !== undefined || cfg.escalera !== undefined) {
     if (!authed) return { ok: false, reason: "no_autorizado" };
     if (cfg.pct !== undefined) { await env.KV.put(AUTO_SWITCH_KEY, String(cfg.pct)); changed.push(AUTO_SWITCH_KEY); }
     if (cfg.words !== undefined) { await env.KV.put(AUTO_WORDS_KEY, String(cfg.words)); changed.push(AUTO_WORDS_KEY); }
+    if (cfg.compacta !== undefined) { await env.KV.put(COMPACT_KEY, String(cfg.compacta)); changed.push(COMPACT_KEY); }
+    if (cfg.escalera !== undefined) { await env.KV.put(LADDER_KEY, String(cfg.escalera)); changed.push(LADDER_KEY); }
   }
   let words = "";
   try { words = String((await env.KV.get(AUTO_WORDS_KEY)) || ""); } catch { words = ""; }
-  return { ok: true, pct: await autoPct(env), words, changed };
+  return { ok: true, pct: await autoPct(env), words, compacta: await autoPct(env, COMPACT_KEY), escalera: await autoPct(env, LADDER_KEY), changed };
 }
 
 function referralOf(m) {
@@ -290,7 +299,8 @@ async function primerTurno(input, payload, env) {
 
   const copy = buildCopy(product, { firstContact: true });
   const media = productMedia(product);
-  const plan = planAnuncio(copy, media);
+  const compacta = await inExperiment(env, COMPACT_KEY, conversationId, "compacta");
+  const plan = (compacta ? planAnuncioCompacto : planAnuncio)(copy, media);
   const followupHint = `te quedó pendiente el *${copy.shortTitle}* — recuerda que en la mayoría de zonas pagas al recibir y el envío es gratis 🙌`;
   const realHandle = product.handle || handle;
   if (dry) {
@@ -312,25 +322,18 @@ async function primerTurno(input, payload, env) {
   for (const [i, step] of plan.entries()) {
     if (Date.now() - started > AUTO_BUDGET_MS) { failure = "sin_tiempo"; break; }
     if (i > 0) await new Promise((resolve) => setTimeout(resolve, SEND_GAP_MS));
-    let r;
-    try { r = await sendMessage(kapso, recipient, step, AUTO_FETCH_MS); } catch (error) { r = { ok: false, error: String(error && error.message || error) }; }
-    if (r.ok) { sent.push(step.kind); continue; }
-    if (step.fallbackText) {
-      // El video (que llevaba el precio) fallo: el precio sale como texto y el video queda omitido.
-      skipped.push("video");
-      try { r = await sendMessage(kapso, recipient, { kind: "precio", type: "text", text: step.fallbackText }, AUTO_FETCH_MS); } catch (error) { r = { ok: false, error: String(error && error.message || error) }; }
-      if (r.ok) { sent.push("precio"); continue; }
-      failure = "send_failed:precio";
-      break;
-    }
-    // Una foto que falla no frena el resto: el precio y las promos son lo que importa.
+    const r = await sendStep(kapso, recipient, step, AUTO_FETCH_MS);
+    if (r.skipped) skipped.push(r.skipped);
+    if (r.ok) { sent.push(...r.kinds); continue; }
+    if (step.fallbackText) { failure = "send_failed:precio"; break; }
+    // Una foto suelta que falla no frena el resto: el precio y las promos son lo que importa.
     if (step.type === "image" || step.type === "video") { skipped.push(step.kind); continue; }
     failure = `send_failed:${step.kind}`;
     break;
   }
 
-  const hasPrice = sent.includes("precio") || sent.includes("video+precio");
-  const hasPromos = sent.includes("promos");
+  const hasPrice = ["precio", "video+precio", "foto+precio"].some((k) => sent.includes(k));
+  const hasPromos = sent.includes("promos") || sent.includes("promos+foto");
   if (hasPrice || hasPromos) {
     if (env?.KV) {
       const lp = { handle: realHandle, title: product.title, images: media.images.slice(0, 6), video: media.video || null, at: Date.now() };
@@ -347,7 +350,7 @@ async function primerTurno(input, payload, env) {
       ? `PARCIAL: de la presentacion de *${product.title}* (handle ${realHandle}) el sistema solo logro enviar: ${sent.join(", ")}. Completa lo que falta (seccion 4) sin repetir lo ya enviado.${sinNumero}`
       : "");
   const out = {
-    auto: true, sent, skipped, handle: realHandle, sourceId: elig.sourceId, bucket, ms: Date.now() - started,
+    auto: true, sent, skipped, handle: realHandle, sourceId: elig.sourceId, bucket, ms: Date.now() - started, presentacion: compacta ? "compacta" : "normal",
     ...(recipient.to ? {} : { contactoSinNumero: true }),
   };
   if (!complete) {
@@ -469,6 +472,49 @@ function planAnuncio(copy, media) {
   for (const img of media.images.slice(0, 2)) plan.push({ kind: "foto", type: "image", link: img, caption: "" });
   plan.push({ kind: "promos", type: "buttons", body: copy.promos, buttons: LIMA_PROVINCIA });
   return plan;
+}
+
+// Prueba "presentacion compacta": el mismo contenido en menos mensajes. Con video: video con el precio, 1 foto y las
+// promos con la otra foto de cabecera (3 mensajes en vez de 4). Sin video: la 1ra foto con el precio y las promos con
+// la 2da de cabecera (2 en vez de 4).
+function planAnuncioCompacto(copy, media) {
+  const imgs = media.images;
+  const plan = [];
+  let header = "";
+  if (media.video) {
+    plan.push({ kind: "video+precio", type: "video", link: media.video, caption: copy.precio.slice(0, 1024), fallbackText: copy.precio });
+    if (imgs.length >= 2) { plan.push({ kind: "foto", type: "image", link: imgs[0], caption: "" }); header = imgs[1]; } else header = imgs[0] || "";
+  } else if (imgs[0]) {
+    plan.push({ kind: "foto+precio", type: "image", link: imgs[0], caption: copy.precio.slice(0, 1024), fallbackText: copy.precio });
+    header = imgs[1] || "";
+  } else {
+    plan.push({ kind: "precio", type: "text", text: copy.precio });
+  }
+  plan.push({ kind: header ? "promos+foto" : "promos", type: "buttons", body: copy.promos, buttons: LIMA_PROVINCIA, headerImage: header });
+  return plan;
+}
+
+// Envia un paso con respaldo: si el video o la foto que llevaba el precio falla, el precio sale como texto; si la foto
+// de cabecera de las promos falla, la foto va suelta y las promos sin cabecera. Devuelve los tipos enviados.
+async function sendStep(kapso, recipient, step, timeoutMs = 0) {
+  const send = async (st) => {
+    try { return await sendMessage(kapso, recipient, st, timeoutMs); } catch (error) { return { ok: false, error: String(error && error.message || error) }; }
+  };
+  let r = await send(step);
+  if (r.ok) return { ok: true, kinds: [step.kind] };
+  if (step.fallbackText) {
+    const t = await send({ kind: "precio", type: "text", text: step.fallbackText });
+    if (t.ok) return { ok: true, kinds: ["precio"], skipped: step.type === "video" ? "video" : "foto" };
+    return { ok: false, error: t.error, skipped: step.type === "video" ? "video" : "foto" };
+  }
+  if (step.headerImage) {
+    const kinds = [];
+    const f = await send({ kind: "foto", type: "image", link: step.headerImage, caption: "" });
+    if (f.ok) kinds.push("foto");
+    r = await send({ ...step, headerImage: "" });
+    if (r.ok) return { ok: true, kinds: kinds.concat("promos"), skipped: f.ok ? undefined : "foto" };
+  }
+  return { ok: false, error: r.error };
 }
 
 function planOrganico(copy, media) {
@@ -598,4 +644,4 @@ function json(body, status = 200) {
 
 globalThis.__aurelaPresentarProducto = {
   filterImagesByStock, handleRequest, buildCopy, productMedia, planAnuncio, planOrganico, handleFrom, recipientFrom,
-  isOpeningMessage, autoEligibility, bucketOf, primerTurno };
+  isOpeningMessage, autoEligibility, bucketOf, primerTurno, planAnuncioCompacto };

@@ -26,5 +26,13 @@ const call = async (env, vars = {}, conv = "c1") => JSON.parse(await (await hand
   assert.deepStrictEqual([r.sent, SENT[0].image.link], ["image", "i3"]);
   // Sin producto: no manda nada
   SENT = []; r = await call({ KAPSO_API_KEY: "k", KV: kv() }, {}, "c3"); assert.deepStrictEqual([r.ok, r.sent, SENT.length], [true, null, 0]);
+  // Prueba escalera corta: el grupo B no recibe foto; el A si. Apagada, todos reciben.
+  const { bucketOf } = globalThis.__aurelaFotoSeguimiento;
+  const convs = Array.from({ length: 200 }, (_, i) => `k${i}`);
+  const b = convs.find((c) => bucketOf(`${c}:escalera`) < 50); const a = convs.find((c) => bucketOf(`${c}:escalera`) >= 50);
+  const envB = { KAPSO_API_KEY: "k", KV: kv({ [`last_product:${b}`]: lp, [`last_product:${a}`]: lp, prueba_escalera_corta: "50" }) };
+  SENT = []; r = await call(envB, {}, b); assert.deepStrictEqual([r.sent, r.reason, SENT.length], [null, "prueba_escalera_corta", 0]);
+  r = await call(envB, {}, a); assert.strictEqual(r.sent, "image");
+  await envB.KV.put("prueba_escalera_corta", "off"); SENT = []; r = await call(envB, {}, b); assert.strictEqual(r.sent, "image");
   console.log("foto.test: ok");
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -817,6 +817,22 @@ function presentationJustAnswered(msgs, lastIn, vars, nowS = Date.now() / 1000) 
   return inTs - outTs <= AUTO_PRICE_GRACE_S;
 }
 
+// Mismo sorteo que foto-seguimiento y presentar-producto: FNV-1a de "<conversacion>:escalera"; KV prueba_escalera_corta = %.
+function experimentBucket(id) {
+  let h = 2166136261;
+  for (const ch of String(id || "")) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; }
+  return h % 100;
+}
+
+async function inShortLadder(env, conversationId) {
+  if (!conversationId) return false;
+  let raw = "";
+  try { raw = env?.KV ? String((await env.KV.get("prueba_escalera_corta")) || "") : ""; } catch { raw = ""; }
+  const pct = Number(raw.trim());
+  if (!raw.trim() || !Number.isFinite(pct) || pct <= 0) return false;
+  return experimentBucket(`${conversationId}:escalera`) < Math.min(100, pct);
+}
+
 async function decideAckGuard(payload, env, vars) {
   const stage = String(vars.stage || "").toLowerCase();
   if (ACK_GUARD_ACTIVE_STAGES.some((s) => stage.includes(s))) return { next_edge: "responder", reason: "etapa_de_cierre" };
@@ -888,6 +904,12 @@ async function routeFollowup(payload, env) {
     // Primer turno sin modelo: el nodo anterior ("auto-present", funcion presentar-producto) dejo su resultado en
     // vars.auto_present. Si la presentacion salio completa, el flujo va directo a los recordatorios; si no (no aplicaba
     // o fallo), el agente atiende como siempre.
+    // Prueba "escalera corta" (07-12-2026): despues del 4to recordatorio, la mitad de las conversaciones termina.
+    if (edges.includes("escalera_corta") && edges.includes("escalera_larga")) {
+      const conv = extractConversationId(payload, ctx);
+      const short = await inShortLadder(env, conv);
+      return json({ next_edge: short ? "escalera_corta" : "escalera_larga", reason: short ? "prueba_escalera_corta" : "escalera_normal" });
+    }
     if (edges.includes("presentado") && edges.includes("agente")) {
       const out = isPlainObject(vars.auto_present) ? vars.auto_present : {};
       const done = out.ok === true && out.auto === true && out.dryRun !== true;
@@ -1736,6 +1758,8 @@ globalThis.__aurelaCheckCoverage = {
   registerCart,
   maybeSweepCarts,
   cartReminderText,
+  inShortLadder,
+  experimentBucket,
   presentationJustAnswered,
   isPriceOnlyMessage,
   shortProductName,

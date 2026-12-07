@@ -51,6 +51,8 @@ async function enviarSiguiente(payload, env) {
   if (!product || (!product.images?.length && !product.video)) return { ok: true, sent: null, reason: "sin_producto" };
 
   if (input.dryRun || input.dry_run) return { ok: true, dryRun: true, product: product.title, images: (product.images || []).length, video: Boolean(product.video) };
+  // Prueba "escalera corta" (07-12-2026): la mitad de las conversaciones recibe los recordatorios sin foto ni video.
+  if (await inShortLadder(env, conversationId)) return { ok: true, sent: null, reason: "prueba_escalera_corta" };
   const idxKey = `fu_media_idx:${conversationId}`;
   let idx = 0;
   try { idx = Number(env?.KV ? await env.KV.get(idxKey) : 0) || 0; } catch { idx = 0; }
@@ -77,6 +79,21 @@ async function enviarSiguiente(payload, env) {
   const data = await r.json().catch(() => ({}));
   if (!r.ok || !data?.messages?.[0]?.id) return { ok: false, sent: null, error: JSON.stringify(data?.error || data).slice(0, 300) };
   return { ok: true, sent: step.kind, index: idx };
+}
+
+// Mismo sorteo que check-coverage y presentar-producto: FNV-1a de "<conversacion>:escalera"; KV prueba_escalera_corta = %.
+function bucketOf(id) {
+  let h = 2166136261;
+  for (const ch of String(id || "")) { h ^= ch.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; }
+  return h % 100;
+}
+
+async function inShortLadder(env, conversationId) {
+  let raw = "";
+  try { raw = env?.KV ? String((await env.KV.get("prueba_escalera_corta")) || "") : ""; } catch { raw = ""; }
+  const pct = Number(raw.trim());
+  if (!raw.trim() || !Number.isFinite(pct) || pct <= 0) return false;
+  return bucketOf(`${conversationId}:escalera`) < Math.min(100, pct);
 }
 
 async function productFromStore(env, handle, title) {
@@ -134,4 +151,4 @@ function json(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-globalThis.__aurelaFotoSeguimiento = { handleRequest, enviarSiguiente, SEQUENCE };
+globalThis.__aurelaFotoSeguimiento = { handleRequest, enviarSiguiente, SEQUENCE, bucketOf };

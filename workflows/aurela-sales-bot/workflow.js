@@ -964,6 +964,9 @@ workflow.addEdge("fu-terminal", "fu-w1", { label: "seguir" });
 
 // Conversaciones sin anuncio (cada mensaje se cobra): terminan tras el 3er seguimiento, sin fotos ni mas textos.
 const ORGANIC_LAST_STEP = 3;
+// Prueba "escalera corta" (07-12-2026): despues del recordatorio 4, check-coverage decide si la conversacion sigue
+// (escalera_larga) o termina (escalera_corta) segun el sorteo; KV prueba_escalera_corta = porcentaje en la variante corta.
+const SHORT_LADDER_LAST_STEP = 4;
 workflow.addNode("fu-org", {
   type: "decide",
   decisionType: "function",
@@ -1055,7 +1058,22 @@ for (const { step, wait } of FOLLOWUPS) {
     } else {
       workflow.addEdge(s, p);
     }
-    workflow.addEdge(p, next);
+    if (step === SHORT_LADDER_LAST_STEP) {
+      workflow.addNode("fu-cut", {
+        type: "decide",
+        decisionType: "function",
+        functionSlug: "check-coverage",
+        conditions: [
+          { label: "escalera_larga", description: "Variante de siempre: siguen los recordatorios 5 y 6." },
+          { label: "escalera_corta", description: "Prueba escalera corta: termina despues del recordatorio 4." },
+        ],
+      }, { position: { x: baseX, y: 800 }, displayName: "¿Escalera corta? (prueba)" });
+      workflow.addEdge(p, "fu-cut");
+      workflow.addEdge("fu-cut", next, { label: "escalera_larga" });
+      workflow.addEdge("fu-cut", "fu-lost", { label: "escalera_corta" });
+    } else {
+      workflow.addEdge(p, next);
+    }
   } else {
     workflow.addEdge(s, next);
   }

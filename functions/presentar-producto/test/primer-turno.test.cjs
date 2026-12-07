@@ -50,10 +50,10 @@ const env = (pct = "100", more = {}) => ({ KAPSO_API_KEY: "k", KV: kv({ primer_t
   let e = env(); HIST = [ad("¡Hola! Quiero el precio y las promociones del AirClip 360™.")]; SENT = [];
   let r = await node(e);
   assert.ok(r.ok && r.auto, JSON.stringify(r));
-  assert.deepStrictEqual(r.sent, ["video", "precio", "foto", "foto", "promos"]);
-  assert.deepStrictEqual(SENT.map((s) => s.type), ["video", "text", "image", "image", "interactive"]);
-  assert.match(SENT[1].text.body, /^¡Hola! Soy \*Akemi\* de Aurela/); assert.match(SENT[1].text.body, /Queda en \*S\/ 89\*/);
-  assert.match(SENT[4].interactive.body.text, /3 unidades por \*S\/ 178\*[\s\S]*Lima\* o de \*Provincia/);
+  assert.deepStrictEqual(r.sent, ["video+precio", "foto", "foto", "promos"]);
+  assert.deepStrictEqual(SENT.map((s) => s.type), ["video", "image", "image", "interactive"], "4 mensajes: el precio va en el video");
+  assert.match(SENT[0].video.caption, /^¡Hola! Soy \*Akemi\* de Aurela/); assert.match(SENT[0].video.caption, /Queda en \*S\/ 89\*/);
+  assert.match(SENT[3].interactive.body.text, /3 unidades por \*S\/ 178\*[\s\S]*Lima\* o de \*Provincia/);
   assert.strictEqual(SENT[0].to, "51987654321");
   assert.match(r.vars.followup_hint, /^te quedó pendiente el \*AirClip 360™\*/);
   assert.match(r.vars.presentacion_auto, /^SI: .*handle airclip-360; precio S\/ 89/);
@@ -63,7 +63,7 @@ const env = (pct = "100", more = {}) => ({ KAPSO_API_KEY: "k", KV: kv({ primer_t
 
   // Dos mensajes de apertura seguidos ("precio" justo despues): igual aplica.
   e = env(); HIST = [ad("¡Hola! Quiero más información."), inb("Precio")]; SENT = [];
-  r = await node(e, "conv-2"); assert.ok(r.ok, JSON.stringify(r)); assert.strictEqual(SENT.length, 5);
+  r = await node(e, "conv-2"); assert.ok(r.ok, JSON.stringify(r)); assert.strictEqual(SENT.length, 4);
 
   // --- Casos que van al agente (no se envia nada) ---
   const noAplica = async (label, hist, reason, envX = env(), conv = "c-" + label) => {
@@ -96,16 +96,17 @@ const env = (pct = "100", more = {}) => ({ KAPSO_API_KEY: "k", KV: kv({ primer_t
   // El video falla: se salta y el resto sale completo.
   e = env(); HIST = [ad("¡Hola! Quiero más información.")]; SENT = []; FAIL = (b) => b.type === "video";
   r = await node(e, "conv-v"); assert.ok(r.ok, JSON.stringify(r)); assert.deepStrictEqual(r.sent, ["precio", "foto", "foto", "promos"]); assert.deepStrictEqual(r.skipped, ["video"]);
+  assert.deepStrictEqual(SENT.map((s) => s.type), ["text", "image", "image", "interactive"]); assert.match(SENT[0].text.body, /Queda en \*S\/ 89\*/);
   // Falla el primer texto: no se envio nada util -> agente, sin nota.
   e = env(); SENT = []; FAIL = () => true;
   r = await node(e, "conv-t"); assert.strictEqual(r.ok, false); assert.strictEqual(r.reason, "send_failed:precio"); assert.ok(!r.vars, "sin nota: el agente presenta desde cero");
   assert.ok(!e.KV.st.get("last_product:conv-t"));
   // Sale el video pero falla el texto del precio: PARCIAL, el agente completa.
   e = env(); SENT = []; FAIL = (b) => b.type !== "video";
-  r = await node(e, "conv-t2"); assert.strictEqual(r.ok, false); assert.match(r.vars.presentacion_auto, /^PARCIAL: .*solo logro enviar: video\./);
+  r = await node(e, "conv-t2"); assert.strictEqual(r.ok, false); assert.match(r.vars.presentacion_auto, /^PARCIAL: .*solo logro enviar: video\+precio\./);
   // Fallan los botones: queda PARCIAL y el agente completa.
   e = env(); SENT = []; FAIL = (b) => b.type === "interactive";
-  r = await node(e, "conv-b"); assert.strictEqual(r.ok, false); assert.match(r.vars.presentacion_auto, /^PARCIAL: .*solo logro enviar: video, precio, foto, foto/);
+  r = await node(e, "conv-b"); assert.strictEqual(r.ok, false); assert.match(r.vars.presentacion_auto, /^PARCIAL: .*solo logro enviar: video\+precio, foto, foto/);
   FAIL = () => false;
 
   // --- Sin numero visible (usuario de WhatsApp) ---
@@ -117,7 +118,11 @@ const env = (pct = "100", more = {}) => ({ KAPSO_API_KEY: "k", KV: kv({ primer_t
   // --- El agente sigue usando la herramienta igual que antes (con input.handle) ---
   HIST = [ad("hola")]; SENT = [];
   r = JSON.parse(await (await api.handleRequest(new Request("https://x/", { method: "POST", body: JSON.stringify({ input: { handle: "airclip-360", conversationId: "conv-tool" }, execution_context: { context: { phone_number: "51987654321" } }, flow_events: [] }) }), env("off"))).text());
-  assert.ok(r.ok && !r.auto); assert.deepStrictEqual(r.vars, { followup_hint: r.followupHint }); assert.strictEqual(SENT.length, 5);
+  assert.ok(r.ok && !r.auto); assert.deepStrictEqual(r.vars, { followup_hint: r.followupHint }); assert.strictEqual(SENT.length, 4);
+  // Herramienta del agente con el video caido: el precio sale como texto y la presentacion sigue.
+  HIST = [ad("hola")]; SENT = []; FAIL = (b) => b.type === "video";
+  r = JSON.parse(await (await api.handleRequest(new Request("https://x/", { method: "POST", body: JSON.stringify({ input: { handle: "airclip-360", conversationId: "conv-tool2" }, execution_context: { context: { phone_number: "51987654321" } }, flow_events: [] }) }), env("off"))).text());
+  assert.ok(r.ok, JSON.stringify(r)); assert.deepStrictEqual(r.sent, ["precio", "foto", "foto", "promos"]); FAIL = () => false;
 
   // --- Simulacro (dryRun): dice que haria, sin enviar ni mirar el porcentaje ---
   HIST = [ad("¡Hola! Quiero más información.")]; SENT = [];

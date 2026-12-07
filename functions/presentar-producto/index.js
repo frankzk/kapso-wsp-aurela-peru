@@ -92,7 +92,12 @@ async function presentar(input, payload, env) {
     // Pausa corta entre mensajes: enviados de corrido, WhatsApp a veces los entrega desordenados (botones antes que
     // la ultima foto).
     if (i > 0) await new Promise((resolve) => setTimeout(resolve, SEND_GAP_MS));
-    const r = await sendMessage(kapso, recipient, step);
+    let r = await sendMessage(kapso, recipient, step);
+    if (!r.ok && step.fallbackText) {
+      // El video no se pudo enviar: el precio sale igual, como texto.
+      r = await sendMessage(kapso, recipient, { kind: "precio", type: "text", text: step.fallbackText });
+      if (r.ok) { sent.push("precio"); continue; }
+    }
     if (!r.ok) return { ok: false, reason: "send_failed", step: step.kind, error: r.error, sent, origen };
     sent.push(step.kind);
   }
@@ -310,13 +315,21 @@ async function primerTurno(input, payload, env) {
     let r;
     try { r = await sendMessage(kapso, recipient, step, AUTO_FETCH_MS); } catch (error) { r = { ok: false, error: String(error && error.message || error) }; }
     if (r.ok) { sent.push(step.kind); continue; }
-    // Una foto o un video que falla no frena el resto: el precio y las promos son lo que importa.
+    if (step.fallbackText) {
+      // El video (que llevaba el precio) fallo: el precio sale como texto y el video queda omitido.
+      skipped.push("video");
+      try { r = await sendMessage(kapso, recipient, { kind: "precio", type: "text", text: step.fallbackText }, AUTO_FETCH_MS); } catch (error) { r = { ok: false, error: String(error && error.message || error) }; }
+      if (r.ok) { sent.push("precio"); continue; }
+      failure = "send_failed:precio";
+      break;
+    }
+    // Una foto que falla no frena el resto: el precio y las promos son lo que importa.
     if (step.type === "image" || step.type === "video") { skipped.push(step.kind); continue; }
     failure = `send_failed:${step.kind}`;
     break;
   }
 
-  const hasPrice = sent.includes("precio");
+  const hasPrice = sent.includes("precio") || sent.includes("video+precio");
   const hasPromos = sent.includes("promos");
   if (hasPrice || hasPromos) {
     if (env?.KV) {
@@ -447,10 +460,12 @@ function productMedia(product) {
   return { images, video };
 }
 
+// El texto del precio va como texto del video (un mensaje menos por presentacion: Kapso cobra cada mensaje sobre los
+// 100 mil del plan, 07-12-2026). Si el video falla, el precio se manda como texto aparte (fallbackText).
 function planAnuncio(copy, media) {
   const plan = [];
-  if (media.video) plan.push({ kind: "video", type: "video", link: media.video, caption: "" });
-  plan.push({ kind: "precio", type: "text", text: copy.precio });
+  if (media.video) plan.push({ kind: "video+precio", type: "video", link: media.video, caption: copy.precio.slice(0, 1024), fallbackText: copy.precio });
+  else plan.push({ kind: "precio", type: "text", text: copy.precio });
   for (const img of media.images.slice(0, 2)) plan.push({ kind: "foto", type: "image", link: img, caption: "" });
   plan.push({ kind: "promos", type: "buttons", body: copy.promos, buttons: LIMA_PROVINCIA });
   return plan;

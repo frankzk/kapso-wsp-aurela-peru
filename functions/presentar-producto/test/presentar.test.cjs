@@ -33,10 +33,10 @@ const inbWeb = { kapso: { direction: "inbound", phone_number: "51987654321" }, t
   let r = await call({ handle: "cera-de-abeja-natural-para-el-cuidado-de-los-muebles", conversationId: "c-ad" }, env);
   assert.ok(r.ok, JSON.stringify(r)); assert.strictEqual(r.origen, "anuncio");
   assert.match(r.followupHint, /^te quedó pendiente el \*/); assert.deepStrictEqual(r.vars, { followup_hint: r.followupHint }, "el recordatorio queda guardado sin save_variable");
-  assert.deepStrictEqual(SENT.map((s) => s.type), ["video", "text", "image", "image", "interactive"]);
-  assert.match(SENT[1].text.body, /^¡Hola! Soy \*Akemi\*/); assert.match(SENT[1].text.body, /Sí, es la \*BeeWax™/); assert.match(SENT[1].text.body, /Antes \*S\/ 99\*, hoy \*S\/ 79\*/);
-  assert.match(SENT[4].interactive.body.text, /Aprovecha hoy[\s\S]*3 por \*S\/ 158\*[\s\S]*Lima\* o de \*Provincia/);
-  assert.deepStrictEqual(SENT[4].interactive.action.buttons.map((b) => b.reply.title), ["Lima", "Provincia"]);
+  assert.deepStrictEqual(SENT.map((s) => s.type), ["video", "image", "image", "interactive"], "el precio va como texto del video");
+  assert.match(SENT[0].video.caption, /^¡Hola! Soy \*Akemi\*/); assert.match(SENT[0].video.caption, /Sí, es la \*BeeWax™/); assert.match(SENT[0].video.caption, /Antes \*S\/ 99\*, hoy \*S\/ 79\*/);
+  assert.match(SENT[3].interactive.body.text, /Aprovecha hoy[\s\S]*3 por \*S\/ 158\*[\s\S]*Lima\* o de \*Provincia/);
+  assert.deepStrictEqual(SENT[3].interactive.action.buttons.map((b) => b.reply.title), ["Lima", "Provincia"]);
   assert.ok(env.KV.st.get("last_product:c-ad").includes("c.png"), "guarda el producto para los seguimientos");
   // Organica desde la web, no es el primer contacto: 2 mensajes (video con precio + botones con foto)
   HIST = [inbWeb, { kapso: { direction: "outbound" }, timestamp: "2" }]; SENT = [];

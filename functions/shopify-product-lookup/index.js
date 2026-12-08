@@ -506,10 +506,16 @@ async function handleRequestCore(request, env = globalThis) {
         // aparecen en el anuncio. Sin esto, una coincidencia floja se guardaba como mapeo fijo y todos los clics
         // siguientes recibian el producto equivocado.
         const adCompact = compactSearchText(normalizeSearchText([referral.headline, referral.body].filter(Boolean).join(" ")));
+        let catalogForBrand = null;
+        try { catalogForBrand = await loadPublicCatalog(config, env); } catch { catalogForBrand = null; }
         const brandInAd = (p) => {
           // La palabra con ™/® es la marca del producto ("Bolso de Hombro Livia™"): si el anuncio la nombra, es ese.
           const mark = productBrandMarkToken(p?.title);
           if (mark && adCompact.includes(mark)) return true;
+          // La primera palabra del titulo, si es un nombre propio que solo usa este producto en todo el catalogo
+          // ("Crucis+ Pulsera Magnetica..." y el anuncio dice "Descubre CRUCIS+"), tambien identifica al producto.
+          const lead = productLeadToken(p, catalogForBrand);
+          if (lead && adCompact.includes(lead)) return true;
           const identity = productIdentityTokens(p?.title);
           if (identity.length > 0 && identity.every((t) => adCompact.includes(t))) return true;
           const descriptor = productDescriptorTokens(p?.title);
@@ -785,6 +791,19 @@ function productIdentityTokens(title) {
     .map(compactSearchText);
 }
 
+// Primera palabra del titulo como marca (08-12-2026): vale solo si tiene 5+ letras, no es generica y ningun otro producto
+// del catalogo (con otro handle) la usa en su titulo. "Crucis+ Pulsera..." -> "crucis". "Bolso ...", "Set ..." -> "".
+function productLeadToken(product, catalog) {
+  if (!product || !Array.isArray(catalog) || !catalog.length) return "";
+  const first = normalizeSearchText(String(product.title || "")).split(/\s+/).filter(Boolean)[0] || "";
+  if (first.length < 5 || /\d/.test(first) || IDENTITY_GENERIC.has(first) || PRODUCT_STOPWORDS.has(first)) return "";
+  const token = compactSearchText(first);
+  const handle = product.handle || product.__handle;
+  const others = catalog.filter((x) => x && (x.handle || x.__handle) !== handle
+    && normalizeSearchText(String(x.title || "")).split(/\s+/).map(compactSearchText).includes(token));
+  return others.length ? "" : token;
+}
+
 // Marca registrada del titulo: la palabra justo antes de ™/®/© ("Bolso de Hombro Livia™" -> "livia";
 // "AirClip 360™" -> "airclip"). Vacio si el titulo no la trae o es una palabra generica.
 function productBrandMarkToken(title) {
@@ -825,6 +844,14 @@ function extractProductNameCandidates(headline, body) {
   // y tambien su ultima palabra (la marca), antes que la primera sola ("BOLSO" seria una categoria, no un producto).
   const introRe = new RegExp(`\\b(?:conoce|descubre|presentamos|presentamos a|te presentamos)\\s+(?:a\\s+|el\\s+|la\\s+|los\\s+|las\\s+|nuestr[oa]s?\\s+)?([+${W}]{4,}(?:\\s+[+${W}]{2,}){0,3})`, "gi");
   const introStop = /^(de|del|para|con|y|e|en|que|es|un|una|unos|unas|el|la|los|las|tu|tus|su|sus|al|por|como|hoy|ya|aqui|aquí)$/i;
+  // La frase completa tras "Conoce/Descubre" hasta el primer signo de puntuacion, con conectores incluidos (08-12-2026):
+  // "CONOCE EL CORTADOR Y ORGANIZADOR DE PASTILLAS 4 EN 1 E-CHU." -> antes solo quedaba "CORTADOR" (ambiguo).
+  const introFullRe = /\b(?:conoce|descubre|te presentamos|presentamos)\s+(?:a\s+|el\s+|la\s+|los\s+|las\s+|nuestr[oa]s?\s+)?([^.,;:!?¡¿\n]{4,90})/gi;
+  while ((m = introFullRe.exec(text)) !== null) {
+    const phrase = m[1].replace(/[^\p{L}\p{N}\s+'’-]/gu, " ").replace(/\s+/g, " ").trim();
+    const words = phrase.split(" ");
+    if (words.length >= 3 && words.length <= 10 && /^[A-ZÁÉÍÓÚÑ0-9]/.test(words[0])) push(phrase);
+  }
   while ((m = introRe.exec(text)) !== null) {
     const tokens = [];
     for (const raw of m[1].split(" ")) {
@@ -2102,4 +2129,4 @@ function safeError(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
-globalThis.__aurelaProductLookup = { withStockOnly, contactWithoutNumber, productIdentityTokens, productDescriptorTokens, productBrandMarkToken, adReferralText, extractProductNameCandidates, extractHandleCandidates, extractInlineReferral, handleRequest, handler, loadPublicCatalog, resolveAdText, searchCatalogProducts, searchCategoryProducts, scoreCatalogProduct, scoreCategoryProduct, cleanProductQuery, detectCategoryQuery, publicProductToNormalized };
+globalThis.__aurelaProductLookup = { productLeadToken, withStockOnly, contactWithoutNumber, productIdentityTokens, productDescriptorTokens, productBrandMarkToken, adReferralText, extractProductNameCandidates, extractHandleCandidates, extractInlineReferral, handleRequest, handler, loadPublicCatalog, resolveAdText, searchCatalogProducts, searchCategoryProducts, scoreCatalogProduct, scoreCategoryProduct, cleanProductQuery, detectCategoryQuery, publicProductToNormalized };

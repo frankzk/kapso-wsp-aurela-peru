@@ -62,9 +62,9 @@ async function presentar(input, payload, env) {
   if (!handle) return { ok: false, reason: "missing_handle", sent: [] };
 
   const storeUrl = String((await getEnv(env, "STORE_PUBLIC_URL")) || STORE_URL_DEFAULT).replace(/\/+$/, "");
-  const res = await fetch(`${storeUrl}/products/${encodeURIComponent(handle)}.js`, { headers: { Accept: "application/json", "User-Agent": "Aurela-Kapso-Bot/1.0" } });
-  if (!res.ok) return { ok: false, reason: "product_not_found", handle, sent: [] };
-  const product = await res.json();
+  const got = await productWithBackup(env, storeUrl, handle);
+  if (!got.product) return { ok: false, reason: got.reason, handle, sent: [] };
+  const product = got.product;
   const variants = Array.isArray(product.variants) ? product.variants : [];
   if (!variants.some((v) => v.available)) return { ok: false, reason: "out_of_stock", handle, sent: [] };
 
@@ -279,12 +279,9 @@ async function primerTurno(input, payload, env) {
   if (!handle) return no("anuncio_sin_enlazar", { sourceId: elig.sourceId, bucket });
 
   const storeUrl = String((await getEnv(env, "STORE_PUBLIC_URL")) || STORE_URL_DEFAULT).replace(/\/+$/, "");
-  let product = null;
-  try {
-    const res = await fetchWithTimeout(`${storeUrl}/products/${encodeURIComponent(handle)}.js`, { headers: { Accept: "application/json", "User-Agent": "Aurela-Kapso-Bot/1.0" } });
-    if (!res.ok) return no("product_not_found", { handle, sourceId: elig.sourceId, bucket });
-    product = await res.json();
-  } catch { return no("tienda_no_responde", { handle, bucket }); }
+  const got = await productWithBackup(env, storeUrl, handle);
+  if (!got.product) return no(got.reason, { handle, sourceId: elig.sourceId, bucket });
+  const product = got.product;
   const variants = Array.isArray(product.variants) ? product.variants : [];
   if (!variants.some((v) => v.available)) return no("out_of_stock", { handle, sourceId: elig.sourceId, bucket });
 
@@ -357,6 +354,42 @@ async function primerTurno(input, payload, env) {
     return { ok: false, reason: failure || "incompleta", ...out, ...(nota ? { vars: { presentacion_auto: nota } } : {}) };
   }
   return { ok: true, ...out, followupHint, vars: { followup_hint: followupHint, presentacion_auto: nota } };
+}
+
+// ----- Producto con respaldo (08-12-2026) -----
+// La web estuvo caida 1 h 20 min y la presentacion esperaba 30 s y fallaba. Cada producto que se lee bien se guarda en
+// KV (prod_respaldo:<handle>, se renueva cada 6 h, dura 60 dias); si la tienda no responde en 8 s o da error 5xx, se
+// usa esa copia. Un 404 (producto que ya no existe) nunca usa la copia.
+const PRODUCT_TIMEOUT_MS = 8000;
+const PRODUCT_BACKUP_REFRESH_MS = 6 * 3600 * 1000;
+const PRODUCT_BACKUP_TTL_S = 60 * 24 * 3600;
+
+async function productWithBackup(env, storeUrl, handle) {
+  const key = `prod_respaldo:${handle}`;
+  let backup = null;
+  const readBackup = async () => {
+    if (backup !== null) return backup;
+    try { backup = env?.KV ? JSON.parse((await env.KV.get(key)) || "null") : null; } catch { backup = null; }
+    return backup;
+  };
+  try {
+    const res = await fetchWithTimeout(`${storeUrl}/products/${encodeURIComponent(handle)}.js`, { headers: { Accept: "application/json", "User-Agent": "Aurela-Kapso-Bot/1.0" } }, PRODUCT_TIMEOUT_MS);
+    // 4xx: el producto no existe (no se usa la copia). 5xx o sin respuesta: tienda con problemas, se usa la copia.
+    if (!res.ok && !(Number(res.status) >= 500)) return { product: null, reason: "product_not_found" };
+    if (res.ok) {
+      const product = await res.json();
+      if (product && Array.isArray(product.variants)) {
+        const b = await readBackup();
+        if (env?.KV && (!b || !b.at || Date.now() - b.at > PRODUCT_BACKUP_REFRESH_MS)) {
+          try { await env.KV.put(key, JSON.stringify({ at: Date.now(), p: product }), { expirationTtl: PRODUCT_BACKUP_TTL_S }); } catch { /* KV opcional */ }
+        }
+        return { product, backup: false };
+      }
+    }
+  } catch { /* tienda caida o lenta: respaldo */ }
+  const b = await readBackup();
+  if (b && b.p && Array.isArray(b.p.variants)) return { product: b.p, backup: true };
+  return { product: null, reason: "tienda_no_responde" };
 }
 
 // ----- Texto -----
@@ -644,4 +677,4 @@ function json(body, status = 200) {
 
 globalThis.__aurelaPresentarProducto = {
   filterImagesByStock, handleRequest, buildCopy, productMedia, planAnuncio, planOrganico, handleFrom, recipientFrom,
-  isOpeningMessage, autoEligibility, bucketOf, primerTurno, planAnuncioCompacto };
+  isOpeningMessage, autoEligibility, bucketOf, primerTurno, planAnuncioCompacto, productWithBackup };

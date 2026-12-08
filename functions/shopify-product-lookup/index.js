@@ -424,7 +424,8 @@ async function handleRequestCore(request, env = globalThis) {
       const ms = Date.now() - t0;
       let bytes = -1; try { bytes = JSON.stringify(cat).length; } catch {}
       let kvHas = false; try { kvHas = env?.KV ? Boolean(await env.KV.get(CATALOG_KV_KEY)) : false; } catch {}
-      return json({ ok: true, catalogDebug: true, count: cat.length, bytes, mb: bytes >= 0 ? +(bytes / 1048576).toFixed(2) : -1, kvHasCatalog: kvHas, loadMs: ms });
+      let backupCount = 0; try { const b = env?.KV ? JSON.parse((await env.KV.get(CATALOG_BACKUP_KEY)) || "[]") : []; backupCount = Array.isArray(b) ? b.length : 0; } catch {}
+      return json({ ok: true, catalogDebug: true, count: cat.length, bytes, mb: bytes >= 0 ? +(bytes / 1048576).toFixed(2) : -1, kvHasCatalog: kvHas, backupCount, usingBackup: Boolean(globalThis.__AURELA_PUBLIC_CATALOG_CACHE?.respaldo), loadMs: ms });
     }
     const config = getConfig(env);
     const queryText = collectInputText(input);
@@ -1020,7 +1021,7 @@ async function getPublicProductByHandle(config, handle) {
 
   for (const key of keys) {
     try {
-      const response = await fetch(`https://${config.publicShopDomain}/products/${key}.js`, {
+      const response = await storeFetch(`https://${config.publicShopDomain}/products/${key}.js`, {
         headers: publicHeaders(),
       });
       if (!response.ok) continue;
@@ -1038,6 +1039,20 @@ async function getPublicProductByHandle(config, handle) {
 
 const CATALOG_KV_KEY = "catalog:normalized:v3"; // v3: con el campo woo (tienda WooCommerce)
 const CATALOG_KV_TTL_S = 30 * 60; // 30 min (mas largo que el cache en memoria)
+// Respaldo del catalogo SIN vencimiento (08-12-2026): la web estuvo caida 1 h 20 min y, vencida la copia de 30 min,
+// el bot no podia buscar productos (cada busqueda esperaba 30 s y fallaba). Se actualiza cada vez que la tienda
+// responde con el catalogo completo; si la tienda no responde, se usa este respaldo.
+const CATALOG_BACKUP_KEY = "catalog:normalized:respaldo";
+const CATALOG_BACKUP_MIN_PRODUCTS = 50;   // nunca pisar el respaldo con un catalogo a medias
+const CATALOG_BACKUP_RETRY_MS = 2 * 60 * 1000; // con la tienda caida, volver a intentarla cada 2 min
+const STORE_TIMEOUT_MS = 6000;           // la tienda que no responde en 6 s se da por caida
+
+async function storeFetch(url, init) {
+  if (typeof AbortController !== "function") return fetch(url, init);
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), STORE_TIMEOUT_MS);
+  try { return await fetch(url, { ...(init || {}), signal: ac.signal }); } finally { clearTimeout(timer); }
+}
 
 // ¿El catalogo publico es el de la tienda WooCommerce? (cod-core agrega woo_id a cada producto.)
 async function publicCatalogIsWoo(config, env) {
@@ -1078,7 +1093,7 @@ async function loadPublicCatalog(config, env) {
 
   for (let page = 1; page <= MAX_CATALOG_PAGES; page += 1) {
     try {
-      const response = await fetch(`https://${config.publicShopDomain}/products.json?limit=250&page=${page}`, {
+      const response = await storeFetch(`https://${config.publicShopDomain}/products.json?limit=250&page=${page}`, {
         headers: publicHeaders(),
       });
       if (!response.ok) break;
@@ -1100,6 +1115,18 @@ async function loadPublicCatalog(config, env) {
     }
   }
 
+  // Tienda caida o catalogo incompleto: usar el respaldo y volver a intentar la tienda en 2 min.
+  if (products.length < CATALOG_BACKUP_MIN_PRODUCTS && env?.KV) {
+    try {
+      const raw = await env.KV.get(CATALOG_BACKUP_KEY);
+      const backup = raw ? JSON.parse(raw) : null;
+      if (Array.isArray(backup) && backup.length > products.length) {
+        globalThis.__AURELA_PUBLIC_CATALOG_CACHE = { expiresAt: now + CATALOG_BACKUP_RETRY_MS, products: backup, respaldo: true };
+        return backup;
+      }
+    } catch { /* sin respaldo: sigue con lo que haya */ }
+  }
+
   globalThis.__AURELA_PUBLIC_CATALOG_CACHE = {
     expiresAt: now + CATALOG_CACHE_TTL_MS,
     products,
@@ -1111,6 +1138,7 @@ async function loadPublicCatalog(config, env) {
       const serialized = JSON.stringify(products);
       if (serialized.length < 20 * 1024 * 1024) {
         await env.KV.put(CATALOG_KV_KEY, serialized, { expirationTtl: CATALOG_KV_TTL_S });
+        if (products.length >= CATALOG_BACKUP_MIN_PRODUCTS) await env.KV.put(CATALOG_BACKUP_KEY, serialized);
       }
     } catch { /* KV opcional */ }
   }

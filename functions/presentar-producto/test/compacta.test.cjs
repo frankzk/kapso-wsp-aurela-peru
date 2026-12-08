@@ -73,3 +73,25 @@ const types = () => SENT.map((s) => (s.type === "interactive" ? (s.interactive.h
   const a = await admin({ compacta: 50, escalera: 50, KAPSO_API_KEY: "k" }); assert.deepStrictEqual([a.compacta, a.escalera], [50, 50]);
   console.log("compacta.test: ok");
 })().catch((e) => { console.error(e); process.exit(1); });
+
+// Respaldo del producto: con la tienda caida se presenta con la ultima copia buena; un 404 no usa la copia.
+(async () => {
+  await new Promise((r) => setTimeout(r, 1500));
+  const st = new Map(); const KV = { get: async (k) => st.get(k) ?? null, put: async (k, v) => st.set(k, String(v)) };
+  const real = globalThis.fetch; let mode = "ok";
+  globalThis.fetch = async (url, opts) => {
+    if (String(url).includes("/products/")) {
+      if (mode === "caida") throw new Error("Connection reset");
+      if (mode === "404") return { ok: false, status: 404, json: async () => ({}) };
+    }
+    return real(url, opts);
+  };
+  const p = globalThis.__aurelaPresentarProducto;
+  let r = await p.productWithBackup({ KV }, "https://aurela.pe", "bolso"); require("assert").ok(r.product && !r.backup);
+  require("assert").ok(st.get("prod_respaldo:bolso"), "copia guardada");
+  mode = "caida"; r = await p.productWithBackup({ KV }, "https://aurela.pe", "bolso"); require("assert").ok(r.product && r.backup, "usa la copia");
+  r = await p.productWithBackup({ KV }, "https://aurela.pe", "otro"); require("assert").strictEqual(r.reason, "tienda_no_responde");
+  mode = "404"; r = await p.productWithBackup({ KV }, "https://aurela.pe", "bolso"); require("assert").strictEqual(r.reason, "product_not_found");
+  globalThis.fetch = real;
+  console.log("respaldo producto: ok");
+})().catch((e) => { console.error(e); process.exit(1); });

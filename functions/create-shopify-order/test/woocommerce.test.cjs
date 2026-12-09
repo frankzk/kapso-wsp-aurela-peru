@@ -50,6 +50,13 @@ const call = async (input, e = env) => (await api.handleRequest(new Request("htt
   assert.strictEqual(api.wooLocation({ coverage: { district: "Tambopata", shippingMode: "contraentrega" }, customer: { district: "Tambopata" } }).state, "MDD");
   assert.strictEqual(api.wooLocation({ customer: { district: "La Molina" } }).state, "LMA");
   assert.strictEqual(api.wooLocation({ customer: { district: "Cercado de Lima" } }).state, "LMA");
+  // "Lima" a secas no es distrito: en Lima Metropolitana es Cercado de Lima (pedido AUR901299).
+  assert.strictEqual(api.wooLocation({ customer: { district: "Lima" } }).district, "Cercado de Lima");
+  assert.strictEqual(api.wooLocation({ customer: { district: "lima", province: "Lima", region: "Lima" } }).district, "Cercado de Lima");
+  assert.strictEqual(api.wooLocation({ customer: { district: "Lima Cercado" } }).state, "LMA");
+  assert.strictEqual(api.wooLocation({ customer: { district: "Cercado" } }).district, "Cercado de Lima");
+  assert.strictEqual(api.wooLocation({ customer: { district: "Lima", province: "Huaura", region: "Lima" } }).district, "Lima", "fuera de la provincia de Lima no se toca");
+  assert.strictEqual(api.wooLocation({ customer: { district: "Lince" } }).district, "Lince");
   assert.strictEqual(api.wooLocation({ customer: { district: "Callao", region: "Lima" } }).state, "CAL", "Callao no es LMA");
   const soloCoverage = api.wooLocation({ coverage: { district: "Miraflores", province: "Lima" }, customer: {} });
   assert.deepStrictEqual([soloCoverage.state, soloCoverage.district], ["LMA", "Miraflores"], "distrito desde coverage");

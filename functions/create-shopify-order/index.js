@@ -377,8 +377,20 @@ const WOO_LIMA_METRO_DISTRITOS = new Set([
   "chaclacayo", "cieneguilla", "el agustino", "lurigancho chosica", "lurigancho", "chosica", "san juan de lurigancho",
   "sjl", "santa anita", "la molina", "chorrillos", "lurin", "pachacamac", "pucusana", "punta hermosa", "punta negra",
   "san bartolo", "san juan de miraflores", "sjm", "santa maria del mar", "villa el salvador", "ves",
-  "villa maria del triunfo", "vmt",
+  "villa maria del triunfo", "vmt", "cercado", "lima cercado", "cercado lima", "lima centro",
 ]);
+
+// "Lima" a secas no es un distrito: es la provincia (o la ciudad entera). Cuando el cliente escribe solo "Lima" (o
+// "Cercado", "Lima Cercado", "Centro de Lima") en Lima Metropolitana, el distrito real es Cercado de Lima. Fuera de
+// la provincia de Lima (Huaura, Cañete...) no se toca.
+const CERCADO_DE_LIMA_ALIAS = new Set(["lima", "cercado", "lima cercado", "cercado lima", "cercado de lima", "centro de lima", "lima centro"]);
+function canonicalDistrict(district, province) {
+  const raw = String(district || "").trim();
+  if (!CERCADO_DE_LIMA_ALIAS.has(normZona(raw))) return raw;
+  const prov = normZona(province);
+  if (prov && prov !== "lima" && prov !== "lima metropolitana") return raw;
+  return "Cercado de Lima";
+}
 
 function wooLocation(input) {
   const customer = input.customer || {};
@@ -388,7 +400,7 @@ function wooLocation(input) {
   // los datos del cliente o coverage a secas. Se toma el primero que tenga valor.
   const regionRaw = normalized.region || customer.region || customer.departamento || coverage.region || "";
   const provinceRaw = normalized.province || customer.province || customer.provincia || coverage.province || "";
-  const districtRaw = String(customer.district || customer.distrito || normalized.district || coverage.district || "").trim();
+  const districtRaw = canonicalDistrict(customer.district || customer.distrito || normalized.district || coverage.district || "", provinceRaw);
   const region = normalizeSearchText(regionRaw);
   const province = normalizeSearchText(provinceRaw);
   // Mismas reglas que la provincia de Shopify (peruZoneCode: Callao por distrito, resto de Lima, ciudades); los
@@ -1371,6 +1383,7 @@ function buildAddress(customer, input = {}) {
     }
   }
 
+  city = canonicalDistrict(city, province);
   // 3) Nunca dejar city vacio: Shopify no puebla la direccion sin city.
   if (!city) city = province || "Por coordinar";
 
@@ -1805,8 +1818,8 @@ function buildNote(input) {
   const tel = String(customer.phone || input.phone || "").trim();
   const dir = String(customer.address || customer.direccion || "").trim();
   const ref = String(customer.reference || customer.referencia || "").trim();
-  const distrito = String(customer.district || customer.distrito || "").trim();
   const provincia = String(customer.province || customer.provincia || "").trim();
+  const distrito = canonicalDistrict(customer.district || customer.distrito || "", provincia);
 
   const lines = [
     `Pedido WhatsApp/Kapso · ${pago}`,
